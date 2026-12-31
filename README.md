@@ -2,7 +2,7 @@
 
 Give a server-side agent access to functions in the client that started its run. Dependency-free ESM with TypeScript declarations. The [Go library and runnable editor](https://github.com/gtoxlili/clienttools) provide the other half.
 
-Install a compiled [web tag](https://github.com/gtoxlili/clienttools/tags) directly from GitHub. Choose the version matching your Go module.
+Install a compiled [web tag](https://github.com/gtoxlili/clienttools/tags) directly from GitHub. Choose the version matching your Go module. The original release below predates `drain()` and `unknown()`. Use the matching development build or a later release containing these APIs.
 
 ```sh
 pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
@@ -31,7 +31,11 @@ stream.on("run-finished", () => client.close())
 
 Create a fresh binding per run. Keep the manifest key and the claim token private. Availability is rechecked immediately before execution. The handler owns any further checks across asynchronous work and can use its AbortSignal for cooperative cancellation.
 
-Return JSON data or void (encoded as null). Throw `notExecuted(code, message?)` before an effect or `failed(code, message?)` for an explicit failure. An unexpected exception yields `unknown`. Only explicit messages reach the server. Diagnostics are available through `onError(error, phase)`.
+For a user stop, `client.drain()` blocks new dispatch and aborts each handler's signal. It keeps the receipt transport alive for the server's grace period. A `drain` event for an outstanding call has the same effect. Use `client.close()` to revoke the binding immediately on identity loss or disposal. Neither operation undoes an effect already handed to the host.
+
+`available` can throw `notExecuted("target_changed")` to omit a tool from inventory and explain a refusal at dispatch. Check any target or version again after awaiting other work. Once an operation has begun, an empty reading or explicit error can be a failure. An ambiguous exception or discarded result cannot establish non-execution.
+
+Return JSON data or void (encoded as null). Throw `notExecuted(code, message?)` before an effect, `failed(code, message?)` for an explicit failure, or `unknown(code, message?)` when an effect may have happened without a definitive confirmation. An unexpected exception yields `unknown` with code `exception`. Only explicit messages reach the server. Diagnostics are available through `onError(error, phase)`.
 
 ## Host dependencies
 

@@ -1,6 +1,6 @@
 /** An opaque event on the application's existing run stream. */
 export interface Signal {
-    type: "call" | "cancel";
+    type: "call" | "drain" | "cancel";
     run: string;
     id: string;
 }
@@ -72,7 +72,7 @@ export interface Options<Name extends string> {
     claimTimeoutMs?: number;
     /** Veto the one permitted retry after a transport exception. */
     retryReport?: (error: unknown) => boolean;
-    /** Synchronous, side-effect free. Checked again immediately before dispatch. */
+    /** Synchronous, side-effect free. Throw notExecuted to report a specific precondition failure. */
     available?: (name: Name) => boolean;
     /** Local diagnostics only. Exceptions are never copied to model output. */
     onError?: (error: unknown, phase: "claim" | "execute" | "report" | "retry" | "available") => void;
@@ -81,6 +81,8 @@ export interface Client {
     manifest(): Manifest;
     /** Resolves true only when this delivery received a report acknowledgement. */
     handle(signal: Signal): Promise<boolean>;
+    /** Block new dispatch and ask handlers to stop, keeping the receipt path open. */
+    drain(): void;
     /** Revoke this binding and abort cooperative handlers. */
     close(): void;
 }
@@ -88,6 +90,8 @@ export interface Client {
 export declare function notExecuted(code: string, message?: string): Error;
 /** Throw for an explicit failure. This does not assert a rollback. */
 export declare function failed(code: string, message?: string): Error;
+/** Throw when an effect may have happened, but its outcome cannot be confirmed. */
+export declare function unknown(code: string, message?: string): Error;
 /** The subset of fetch used by the HTTP adapter. Return HTTP errors as responses. */
 export type HTTPRequest = (url: string, init: RequestInit) => Promise<Pick<Response, "status" | "text">>;
 /** JSON POST adapter. Supply a fetch wrapper for application authentication. */

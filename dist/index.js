@@ -23,6 +23,10 @@ export function notExecuted(code, message) {
 export function failed(code, message) {
     return new Outcome({ status: "failed", code, ...(message && { message }) });
 }
+/** Throw when an effect may have happened, but its outcome cannot be confirmed. */
+export function unknown(code, message) {
+    return new Outcome({ status: "unknown", code, ...(message && { message }) });
+}
 class Rejected extends Error {
 }
 /** JSON POST adapter. Supply a fetch wrapper for application authentication. */
@@ -104,7 +108,14 @@ export function createClient(handlers, options) {
     if (bytes.length !== 16)
         throw new RangeError("Expected 16 random bytes");
     const key = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    // Execution can be interrupted while the transport still owes evidence.
     const running = new Map();
+    let draining = false;
+    function drain() {
+        draining = true;
+        for (const task of running.values())
+            task.execution.abort();
+    }
     let revision = 0;
     let closed = false;
     function observe(error, phase) {
@@ -113,25 +124,30 @@ export function createClient(handlers, options) {
         }
         catch { /* diagnostics are isolated */ }
     }
-    function available(name) {
-        if (closed)
+    function available(name, dispatch = false) {
+        if (closed || draining)
             return false;
         try {
             return options.available?.(name) ?? true;
         }
         catch (error) {
-            observe(error, "available");
+            if (error instanceof Outcome && error.result.status === "not_executed") {
+                if (dispatch)
+                    throw error;
+            }
+            else
+                observe(error, "available");
             return false;
         }
     }
-    const inventory = () => names.filter(available);
+    const inventory = () => names.filter(name => available(name));
     async function execute(grant, execution) {
         const name = grant.name;
         const handler = tools.get(name);
-        if (!handler || !available(name) || execution.signal.aborted) {
-            return { status: "not_executed", code: "unavailable" };
-        }
         try {
+            if (!handler || !available(name, true) || execution.signal.aborted) {
+                return { status: "not_executed", code: "unavailable" };
+            }
             return success(json, await handler(grant.input, execution));
         }
         catch (error) {
@@ -150,14 +166,21 @@ export function createClient(handlers, options) {
             return false;
         const identity = event.run + event.id;
         if (event.type === "cancel") {
-            running.get(identity)?.abort();
+            running.get(identity)?.transport.abort();
             return false;
         }
-        if (event.type !== "call" || running.has(identity))
+        if (event.type === "drain") {
+            if (running.has(identity))
+                drain();
+            return false;
+        }
+        if (draining || event.type !== "call" || running.has(identity))
             return false;
         const control = new AbortController();
         const { signal } = control;
-        running.set(identity, control);
+        const execution = new AbortController();
+        signal.addEventListener("abort", () => execution.abort(), { once: true });
+        running.set(identity, { transport: control, execution });
         const claim = { run: event.run, id: event.id, key };
         let stop;
         let phase = "claim";
@@ -176,7 +199,7 @@ export function createClient(handlers, options) {
                 return false;
             stop();
             stop = clock.after(Math.min(left, 2147483647), () => control.abort());
-            const result = await execute(grant, { id: claim.id, signal, budgetMs: left });
+            const result = await execute(grant, { id: claim.id, signal: execution.signal, budgetMs: left });
             if (signal.aborted)
                 return false;
             const report = { ...claim, token: grant.token, result, inventory: {
@@ -206,10 +229,11 @@ export function createClient(handlers, options) {
     return {
         manifest: () => ({ key, tools: inventory() }),
         handle,
+        drain,
         close() {
             closed = true;
             for (const task of running.values())
-                task.abort();
+                task.transport.abort();
         },
     };
 }
