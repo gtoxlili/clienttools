@@ -1,0 +1,24 @@
+{
+  "name": "@gtoxlili/clienttools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run server agent tools in the client that started the turn.",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gtoxlili/clienttools.git",
+    "directory": "web"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "gitHead": "8c97d16a17a9577bea7345da4a32c3ac494d6a44"
+}
