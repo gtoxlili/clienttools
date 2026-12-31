@@ -1,0 +1,160 @@
+<!--
+SPDX-License-Identifier: LicenseRef-MITNA-1.0
+Copyright (c) 2026 gtoxlili
+Licensed under MIT + NO ANTHROPIC License (MITNA-1.0). See LICENSE.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pressroom · clienttools</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="back" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6M3 10h11a6 6 0 0 1 6 6v3"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 4v7h7"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-7-7 7 7-7 7"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zm0 5 10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="select" viewBox="0 0 24 24"><path d="m4 3 16 10-7 1-4 6z"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="browser" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 9h18M6 6.5h.2m2.5 0h.2"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.2M7 17.5h.2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+  </svg>
+  <header>
+    <div class="brand">
+      <svg width="31" height="29" viewBox="0 0 34 30" aria-hidden="true">
+        <path d="m12 3-9 12 9 12M22 3l9 12-9 12" stroke="currentColor" stroke-width="5" fill="none"/>
+        <circle cx="17" cy="15" r="4" fill="#ff5823"/>
+      </svg>
+      clienttools
+    </div>
+    <span class="slash">/</span>
+    <span class="app-name">Pressroom</span>
+    <div class="connection"><span class="led"></span><span id="mode">Connecting</span></div>
+  </header>
+
+  <main>
+    <section class="work" aria-label="Poster editor">
+      <div class="toolbar">
+        <span class="file"><svg class="icon"><use href="#layers"/></svg>Orbit<span class="muted">01</span></span>
+        <div class="actions">
+          <button type="button" id="undo" aria-label="Undo" title="Undo" disabled><svg class="icon"><use href="#back"/></svg></button>
+          <button type="button" id="reset" aria-label="Reset poster" title="Reset poster"><svg class="icon"><use href="#refresh"/></svg></button>
+        </div>
+      </div>
+      <div class="desk">
+        <div class="sheet">
+          <svg id="poster" viewBox="0 0 520 650" aria-label="Orbit festival poster. Select a layer on the canvas or use the layer menu." xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <path id="star" d="M0-26Q2-2 24 0Q2 2 0 26Q-2 2-24 0Q-2-2 0-26"/>
+              <clipPath id="planet"><circle cx="244" cy="380" r="151"/></clipPath>
+              <pattern id="stripes" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0 0V6" stroke="var(--paper)" stroke-width="2"/></pattern>
+              <pattern id="barcode" width="27" height="35" patternUnits="userSpaceOnUse">
+                <path d="M1 0v35m4-35v35M20 0v35" stroke="currentColor" stroke-width="2"/>
+                <path d="M10 0v35m5-35v35m8-35v35" stroke="currentColor" stroke-width="4"/>
+              </pattern>
+            </defs>
+            <rect width="520" height="650" fill="var(--paper)"/>
+            <g data-layer="Type" fill="var(--type)">
+              <g class="smallprint">
+                <text x="25" y="39">FESTIVAL OF SOUND</text>
+                <text x="261" y="39" text-anchor="middle">PORTO, PT</text>
+                <text x="495" y="39" text-anchor="end">VOL. 04</text>
+              </g>
+              <path d="M25 53h470M25 569h470" stroke="var(--type)" stroke-width="2"/>
+              <g transform="translate(20 65)" fill-rule="evenodd">
+                <path d="M63 0C25 0 2 25 2 64s23 64 61 64 61-25 61-64S101 0 63 0Zm0 31c16 0 24 11 24 33s-8 33-24 33-24-11-24-33 8-33 24-33Z"/>
+                <path d="M130 3h63q47 0 47 37 0 22-20 30 17 4 18 27l1 13q1 10 5 15h-38q-2-4-3-14l-1-10q-1-17-19-17h-16v41h-37Zm37 28v26h19q17 0 17-13t-17-13Z"/>
+                <path d="M247 3h61q44 0 44 32 0 18-16 25 20 6 20 28 0 37-46 37h-63Zm36 27v21h18q14 0 14-11t-14-10Zm0 46v22h20q15 0 15-11t-15-11Z"/>
+                <path d="M362 3h37v122h-37Zm42 0h74v32h-19v90h-36V35h-19Z"/>
+              </g>
+              <text x="24" y="620" font-family="Helvetica Neue,Arial,sans-serif" font-weight="900" letter-spacing="-2" font-size="41">JUN 19–21</text>
+              <path d="M264 603h54m-18-17 18 17-18 17" fill="none" stroke="var(--type)" stroke-width="6"/>
+              <rect x="362" y="586" width="132" height="35" fill="url(#barcode)"/>
+            </g>
+            <g data-layer="Sun">
+              <circle cx="395" cy="283" r="78" fill="var(--sun)"/>
+              <path d="M395 205a78 78 0 1 1 0 156Z" fill="url(#stripes)" transform="rotate(-38 395 283)"/>
+            </g>
+            <g fill="var(--type)" pointer-events="none">
+              <use href="#star" transform="translate(69 278) scale(1.25)"/>
+              <use href="#star" transform="translate(114 229) scale(.54)"/>
+              <use href="#star" transform="translate(434 469) scale(1.52)"/>
+              <use href="#star" transform="translate(462 512) scale(.53)"/>
+              <circle cx="373" cy="527" r="7"/><circle cx="38" cy="374" r="4"/><circle cx="303" cy="217" r="4"/>
+              <circle cx="108" cy="520" r="11"/><circle cx="158" cy="542" r="3.5"/>
+            </g>
+            <g id="hoops" transform="rotate(-24 244 380)" fill="none" stroke="var(--rings)" data-layer="Rings">
+              <ellipse cx="244" cy="380" rx="243" ry="62" stroke-width="2"/>
+              <ellipse cx="244" cy="380" rx="221" ry="48" stroke-width="12"/>
+              <ellipse cx="244" cy="380" rx="194" ry="37" stroke-width="3"/>
+            </g>
+            <g data-layer="Planet">
+              <circle cx="244" cy="380" r="151" fill="var(--planet)"/>
+              <g clip-path="url(#planet)" fill="none" stroke="var(--paper)" pointer-events="none">
+                <g id="latitude" transform="rotate(-24 244 380)"></g>
+              </g>
+            </g>
+            <g transform="rotate(-24 244 380)" fill="none" stroke="var(--rings)" data-layer="Rings">
+              <path d="M23 380a221 48 0 0 0 442 0" stroke="var(--paper)" stroke-width="22"/>
+              <path d="M23 380a221 48 0 0 0 442 0" stroke-width="12"/>
+              <path d="M50 380a194 37 0 0 0 388 0" stroke-width="3"/>
+              <path d="M1 380a243 62 0 0 0 486 0" stroke-width="2"/>
+              <circle cx="448" cy="414" r="9" fill="var(--rings)"/>
+            </g>
+            <g id="outline" pointer-events="none"></g>
+          </svg>
+        </div>
+      </div>
+      <div class="selection">
+        <label for="layer"><svg class="icon"><use href="#select"/></svg>
+          <select id="layer" aria-label="Selected layer">
+            <option>Planet</option><option>Sun</option><option>Type</option><option>Rings</option>
+          </select>
+          <svg class="icon caret"><use href="#down"/></svg>
+        </label>
+        <span class="divider"></span>
+        <label class="ink" title="Choose ink manually"><input type="color" id="color" aria-label="Ink"><span id="hex"></span></label>
+        <span class="divider"></span>
+        <span id="ratio" title="Contrast against the paper"></span>
+      </div>
+    </section>
+
+    <aside>
+      <div class="task">
+        <div class="kicker"><span class="asterisk" aria-hidden="true">✳</span>GO AGENT</div>
+        <h1>Find the right ink</h1>
+        <p id="goal">Try warm inks on my selection. Keep one that measures at least 4.5:1 against the paper.</p>
+        <textarea id="custom" aria-label="Ask the agent" maxlength="600" rows="3" hidden></textarea>
+        <div class="families" aria-label="Ink family">
+          <button data-family="warm" aria-pressed="true"><i></i>Warm</button>
+          <button data-family="cool" aria-pressed="false"><i></i>Cool</button>
+          <button data-family="green" aria-pressed="false"><i></i>Green</button>
+        </div>
+        <button type="button" id="run" disabled><span>Run agent</span><svg class="icon"><use href="#arrow"/></svg></button>
+      </div>
+      <section class="activity" aria-labelledby="trace-heading">
+        <div class="title"><h2 id="trace-heading">Tool calls</h2><span id="status" role="status">Waiting</span></div>
+        <div id="feed">
+          <div id="empty">
+            <div class="diagram">
+              <svg class="icon"><use href="#server"/></svg>
+              <span></span><svg class="icon"><use href="#browser"/></svg>
+            </div>
+            <p>Select a layer on the poster, then run the agent to see the calls and receipts here.</p>
+          </div>
+          <div id="calls"></div>
+          <p id="answer" hidden></p>
+        </div>
+      </section>
+      <footer><span><svg class="icon"><use href="#browser"/></svg>Browser</span><span><svg class="icon"><use href="#server"/></svg>Server</span><span id="transport">SSE + HTTP</span></footer>
+    </aside>
+  </main>
+</body>
+</html>
