@@ -48,8 +48,8 @@ When changing coordination, exercise the same failure on both backends. A test f
 
 ## Version tags
 
-After verification on `main`, [CI](.github/workflows/test.yml) pushes two immutable tags in one atomic operation. `vX.Y.Z` points to the tested Go source. `web-vX.Y.Z` points to a separate Git history containing only the compiled SDK, declarations, manifest, README and license. Its manifest records the source commit in `gitHead`. No registry credentials or generated commits on `main` are needed.
+After verification on `main`, [CI/CD](.github/workflows/ci.yml) pushes two immutable tags in one atomic operation. `vX.Y.Z` points to the tested Go source. `web-vX.Y.Z` points to a separate Git history containing only the compiled SDK, declarations, manifest, README and license. Its manifest records the source commit in `gitHead`. No registry credentials or generated commits on `main` are needed.
 
 The [version script](.github/release.mjs) uses the development manifest's version for the first pair. Subsequent versions come from Git tags. It considers all library changes since the last release. A `feat:` commit bumps the minor version. A breaking change marked with `!` or a `BREAKING CHANGE:` footer bumps the minor version during 0.x and the major version thereafter. Other library changes bump the patch version. Documentation, examples, tests and CI-only changes skip versioning.
 
-To retry a failed release, rerun CI on `main`. An already released commit or an older run produces no new version. Never move a published tag.
+To retry a failed release, rerun CI/CD on `main`. An already released commit or an older run produces no new version. Never move a published tag.
