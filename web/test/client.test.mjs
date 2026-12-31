@@ -131,3 +131,82 @@ test("independent calls to one tool can complete in reverse order", async () => 
   assert.equal(await a, true);
   assert.deepEqual(reports, [[second.id, second.id, 1], [event.id, event.id, 2]]);
 });
+
+test("an injected HTTP codec serializes a receipt once across a lost ACK", async () => {
+  const writes = [], reads = [], requests = [];
+  const codec = {
+    stringify(value, replacer) {
+      writes.push(value);
+      return JSON.stringify(value, replacer) + " ".repeat(writes.length);
+    },
+    parse(text) {
+      reads.push(text);
+      return JSON.parse(text);
+    },
+  };
+  const send = async (url, init) => {
+    assert.equal(url, "/tools");
+    requests.push(init.body);
+    if (requests.length === 1) return new Response(JSON.stringify(grant));
+    if (requests.length === 2) return new Response(null, { status: 503 });
+    return new Response(null, { status: 204 });
+  };
+  let executions = 0;
+  const client = createClient({ read: () => ({ count: ++executions }) }, {
+    transport: http("/tools", send, codec),
+  });
+  assert.equal(await client.handle(event), true);
+  assert.equal(executions, 1);
+  assert.equal(writes.length, 3); // claim, snapshot, report
+  assert.equal(reads.length, 2); // grant, snapshot
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1], requests[2]);
+  assert.deepEqual(JSON.parse(requests[1]).result, { status: "ok", value: { count: 1 } });
+});
+
+test("a host clock accounts for time spent claiming and releases both timers", async () => {
+  let now = 10;
+  const deadlines = [], cleared = [];
+  const clock = {
+    now: () => now,
+    after(ms) {
+      deadlines.push(ms);
+      return () => cleared.push(ms);
+    },
+  };
+  let execution;
+  const c = createClient({ read: (_, info) => { execution = info; } }, {
+    clock, claimTimeoutMs: 200, randomBytes: n => new Uint8Array(n).fill(15),
+    transport: { ...transport, async claim() { now += 75; return grant; } },
+  });
+  assert.equal(c.manifest().key, "0f".repeat(16));
+  assert.equal(await c.handle(event), true);
+  assert.equal(execution.budgetMs, 925);
+  assert.deepEqual(deadlines, [200, 925]);
+  assert.deepEqual(cleared, deadlines);
+  assert.throws(() => createClient({}, { transport, randomBytes: () => new Uint8Array(15) }));
+  assert.throws(() => createClient({}, { transport, claimTimeoutMs: 0 }));
+});
+
+test("hosts can suppress report retries on permanent application errors", async () => {
+  let attempts = 0;
+  const c = createClient({ read: () => 1 }, {
+    transport: { ...transport, async report() {
+      attempts++;
+      throw Object.assign(new Error("Forbidden"), { status: 403 });
+    } },
+    retryReport: error => error.status >= 500,
+  });
+  assert.equal(await c.handle(event), false);
+  assert.equal(attempts, 1);
+});
+
+test("codec failures after execution report uncertainty without leaking errors", async () => {
+  let result;
+  const c = createClient({ read: () => "private" }, {
+    transport: { ...transport, async report(body) { result = body.result; return true; } },
+    json: { parse: JSON.parse, stringify() { throw Error("private"); } },
+  });
+  assert.equal(await c.handle(event), true);
+  assert.deepEqual(result, { status: "unknown", code: "exception" });
+});

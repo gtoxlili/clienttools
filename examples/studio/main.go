@@ -22,6 +22,7 @@ import (
 	"time"
 
 	ct "github.com/gtoxlili/clienttools"
+	"github.com/gtoxlili/clienttools/cthttp"
 	"github.com/gtoxlili/clienttools/systemone"
 )
 
@@ -190,7 +191,7 @@ func (s *studio) handler(host string) http.Handler {
 	mux.HandleFunc("POST /runs", s.start)
 	mux.HandleFunc("GET /runs/{id}", s.run)
 	mux.HandleFunc("DELETE /runs/{id}", s.run)
-	mux.Handle("/exchange", s.broker.Handler(session))
+	mux.Handle("/exchange", cthttp.Handler(s.broker, session))
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {
 			w.WriteHeader(403)

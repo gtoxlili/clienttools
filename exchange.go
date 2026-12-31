@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gtoxlili/clienttools/store"
 )
@@ -64,31 +66,40 @@ type record struct {
 	Receipt   string     `json:",omitempty"`
 }
 
-func parse(s store.Snapshot) (record, error) {
+func (b *Broker) parse(s store.Snapshot) (record, error) {
 	var v record
-	if err := json.Unmarshal([]byte(s.Value), &v); err != nil {
+	if err := b.json.Unmarshal([]byte(s.Value), &v); err != nil {
 		return record{}, err
 	}
 	return v, nil
 }
 
-func (v record) change(before time.Time) store.Change {
-	// All embedded JSON has been validated on entry.
-	data, err := json.Marshal(v)
-	if err != nil {
-		panic(err)
+// An empty write deletes evidence in every Store. Never let a failed
+// encoding reach the compare-and-swap boundary.
+func (b *Broker) marshalState(v any) ([]byte, error) {
+	data, err := b.json.Marshal(v)
+	if err == nil && len(data) == 0 {
+		err = errors.New("clienttools: empty state encoding")
 	}
-	return store.Change{Data: string(data), Before: before, Expires: time.UnixMilli(v.Deadline).Add(time.Minute)}
+	return data, err
 }
 
-func (c Command) valid() bool {
+func (b *Broker) save(ctx context.Context, k store.Key, s store.Snapshot, v record, before time.Time) (bool, error) {
+	data, err := b.marshalState(v)
+	if err != nil {
+		return false, err
+	}
+	return b.store.Swap(ctx, k, s, store.Change{Data: string(data), Before: before, Expires: time.UnixMilli(v.Deadline).Add(time.Minute)})
+}
+
+func (c Command) valid(codec JSONCodec) bool {
 	if !validID(c.Run) || !validID(c.ID) || !validID(c.Key) {
 		return false
 	}
 	if c.Result == nil {
 		return c.Token == "" && c.Inventory == nil
 	}
-	if !validID(c.Token) || !c.Result.valid() {
+	if !validID(c.Token) || !c.Result.valid(codec) {
 		return false
 	}
 	if c.Inventory != nil {
@@ -99,12 +110,30 @@ func (c Command) valid() bool {
 	return true
 }
 
+// ExchangeJSON decodes one bounded JSON message and passes it to Exchange.
+// The reader must end at the message boundary. Unknown fields, trailing
+// data and messages larger than 128 KiB return ErrInvalid before any claim.
+func (b *Broker) ExchangeJSON(ctx context.Context, scope string, body io.Reader) (*Grant, error) {
+	// Some stream decoders report EOF for a malformed suffix. Validate
+	// the entire frame independently before decoding any command fields.
+	const maxFrame = 128 << 10
+	data, err := io.ReadAll(io.LimitReader(body, maxFrame+1))
+	if err != nil || len(data) > maxFrame || !utf8.Valid(data) || !b.json.Valid(data) {
+		return nil, ErrInvalid
+	}
+	var c Command
+	if b.json.UnmarshalStrict(data, &c) != nil {
+		return nil, ErrInvalid
+	}
+	return b.Exchange(ctx, scope, c)
+}
+
 // Exchange handles a claim or receipt on any replica. Derive scope again
 // from authenticated host state. A successful report returns (nil, nil).
 // An identical report can be acknowledged again while retained.
 func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant, error) {
 	start := time.Now()
-	if scope == "" || !c.valid() {
+	if scope == "" || !c.valid(b.json) {
 		return nil, ErrInvalid
 	}
 	k := store.Key{Scope: digest(scope), Call: c.ID}
@@ -115,7 +144,7 @@ func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant,
 	if s.Run != c.Run || s.Value == "" {
 		return nil, ErrGone
 	}
-	v, err := parse(s)
+	v, err := b.parse(s)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +170,11 @@ func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant,
 			if v.Limit > 0 {
 				v.Deadline = min(v.Deadline, v.Limit)
 			}
-			grant = &Grant{Name: v.Name, Input: v.Input, Token: randomID(), BudgetMS: v.Deadline - s.Now.UnixMilli()}
+			token, err := b.randomID()
+			if err != nil {
+				return nil, err
+			}
+			grant = &Grant{Name: v.Name, Input: v.Input, Token: token, BudgetMS: v.Deadline - s.Now.UnixMilli()}
 			v.Token = digest(grant.Token)
 			if replyBy := time.UnixMilli(v.Deadline); replyBy.Before(deadline) {
 				deadline = replyBy
@@ -152,6 +185,8 @@ func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant,
 		if v.Token != digest(c.Token) {
 			return nil, ErrGone
 		}
+		// Receipt identity is part of the persisted protocol. Pin this encoding
+		// across replicas even if their application codecs escape strings differently.
 		raw, err := json.Marshal(c)
 		if err != nil {
 			return nil, ErrInvalid
@@ -168,7 +203,7 @@ func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant,
 		v.Inventory = c.Inventory
 		event.Phase, event.Status, event.Code = "received", c.Result.Status, c.Result.Code
 	}
-	ok, err := b.store.Swap(ctx, k, s, v.change(deadline))
+	ok, err := b.save(ctx, k, s, v, deadline)
 	if err != nil {
 		return nil, err
 	}

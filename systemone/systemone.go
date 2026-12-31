@@ -34,12 +34,29 @@ type Config struct {
 	// Path is relative to BaseURL. It defaults to "decisions".
 	// Set it to "systemone" for TypeSafe's native endpoint.
 	Path string
+	// Transport optionally supplies the HTTP connection pool, proxy or
+	// tracing middleware. Nil uses http.DefaultTransport. The adapter owns
+	// the request deadline and redirect policy.
+	Transport http.RoundTripper
+	// Timeout defaults to five seconds. A caller deadline can shorten it.
+	Timeout time.Duration
+	// JSON defaults to clienttools.StandardJSON.
+	JSON ct.JSONCodec
 }
 
 // New validates the configuration without contacting the service. Each
 // eligible batch sends names, descriptions and validated inputs to this
-// endpoint. The caller's context can shorten the five-second timeout.
+// endpoint.
 func New(cfg Config) (ct.Orderer, error) {
+	if cfg.Timeout < 0 {
+		return nil, errors.New("systemone: negative timeout")
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 5 * time.Second
+	}
+	if cfg.JSON == nil {
+		cfg.JSON = ct.StandardJSON{}
+	}
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, errors.New("systemone: model required")
 	}
@@ -61,7 +78,8 @@ func New(cfg Config) (ct.Orderer, error) {
 	}
 	endpoint := base.JoinPath(path).String()
 	client := &http.Client{
-		Timeout:       5 * time.Second,
+		Transport:     cfg.Transport,
+		Timeout:       cfg.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return orderer(cfg, endpoint, client), nil
@@ -103,7 +121,7 @@ func orderer(cfg Config, endpoint string, client *http.Client) ct.Orderer {
 				pairs = append(pairs, ct.Dependency{Before: i, After: j})
 			}
 		}
-		raw, err := json.Marshal(map[string]any{
+		raw, err := cfg.JSON.Marshal(map[string]any{
 			"model": cfg.Model, "state": state, "questions": questions,
 		})
 		if err != nil {
@@ -128,7 +146,15 @@ func orderer(cfg Config, endpoint string, client *http.Client) ct.Orderer {
 		var reply struct {
 			Answers map[string]json.RawMessage `json:"answers"`
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&reply); err != nil {
+		const maxResponse = 2 << 20
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(body) > maxResponse {
+			return nil, errors.New("systemone: response too large")
+		}
+		if err := cfg.JSON.Unmarshal(body, &reply); err != nil {
 			return nil, err
 		}
 		if len(reply.Answers) == 0 {
@@ -139,7 +165,7 @@ func orderer(cfg Config, endpoint string, client *http.Client) ct.Orderer {
 			raw := reply.Answers[pairID(p.Before, p.After)]
 			var a answer
 			// Keep independent verdicts even when another answer is missing or malformed.
-			if json.Unmarshal(raw, &a) != nil || a.Type != "choice" || a.Choice != "independent" {
+			if cfg.JSON.Unmarshal(raw, &a) != nil || a.Type != "choice" || a.Choice != "independent" {
 				edges = append(edges, p)
 			}
 		}

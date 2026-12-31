@@ -12,8 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // Tool is a server-owned function definition. Parameters defaults to an
@@ -31,7 +29,7 @@ type Tool struct {
 
 type definition struct {
 	Tool
-	input, output *jsonschema.Schema
+	input, output func([]byte) error
 }
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -42,7 +40,7 @@ func (t Tool) clone() Tool {
 	return t
 }
 
-func compile(t Tool) (*definition, error) {
+func (b *Broker) compile(t Tool) (*definition, error) {
 	if !namePattern.MatchString(t.Name) || strings.TrimSpace(t.Description) == "" {
 		return nil, errors.New("expected a tool name and description")
 	}
@@ -53,34 +51,34 @@ func compile(t Tool) (*definition, error) {
 	var parameters struct {
 		Type string `json:"type"`
 	}
-	if json.Unmarshal(t.Parameters, &parameters) != nil || parameters.Type != "object" {
+	if err := b.json.Unmarshal(t.Parameters, &parameters); err != nil {
+		return nil, fmt.Errorf("parameters: %w", err)
+	}
+	if parameters.Type != "object" {
 		return nil, errors.New("parameters must declare an object schema")
 	}
 	d := &definition{Tool: t}
 	var err error
-	if d.input, err = schema(t.Parameters); err != nil {
+	if d.input, err = b.schema(t.Parameters); err != nil {
 		return nil, fmt.Errorf("parameters: %w", err)
 	}
 	if len(t.OutputSchema) > 0 {
-		if d.output, err = schema(t.OutputSchema); err != nil {
+		if d.output, err = b.schema(t.OutputSchema); err != nil {
 			return nil, fmt.Errorf("output: %w", err)
 		}
 	}
 	return d, nil
 }
 
-func schema(raw []byte) (*jsonschema.Schema, error) {
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
+func (b *Broker) schema(raw []byte) (func([]byte) error, error) {
+	if !utf8.Valid(raw) || !b.json.Valid(raw) {
+		return nil, errors.New("invalid JSON schema")
 	}
-	c := jsonschema.NewCompiler()
-	c.UseLoader(jsonschema.SchemeURLLoader{})
-	const url = "urn:clienttools:schema"
-	if err = c.AddResource(url, doc); err != nil {
-		return nil, err
+	validate, err := b.schemas.Compile(bytes.Clone(raw))
+	if err == nil && validate == nil {
+		return nil, errors.New("schema compiler returned no validator")
 	}
-	return c.Compile(url)
+	return validate, err
 }
 
 // Status describes the evidence for one invocation, independently of any
@@ -108,24 +106,16 @@ func outcome(status Status, code string) Result { return Result{Status: status, 
 
 const maxPayload = 64 << 10
 
-func (r Result) valid() bool {
+func (r Result) valid(codec JSONCodec) bool {
 	switch r.Status {
 	case OK:
-		return r.Code == "" && r.Message == "" && validJSON(r.Value)
+		return r.Code == "" && r.Message == "" && validJSON(codec, r.Value)
 	case Failed, NotExecuted, Unknown:
 		return len(r.Value) == 0 && namePattern.MatchString(r.Code) && len(r.Message) <= 1024 && utf8.ValidString(r.Message)
 	}
 	return false
 }
 
-func validJSON(raw []byte) bool {
-	return len(raw) <= maxPayload && utf8.Valid(raw) && json.Valid(raw)
-}
-
-func accepts(s *jsonschema.Schema, raw []byte) bool {
-	if s == nil {
-		return true
-	}
-	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	return err == nil && s.Validate(v) == nil
+func validJSON(codec JSONCodec, raw []byte) bool {
+	return len(raw) > 0 && len(raw) <= maxPayload && utf8.Valid(raw) && codec.Valid(raw)
 }

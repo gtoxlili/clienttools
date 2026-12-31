@@ -73,6 +73,7 @@ func TestCompatibleServices(t *testing.T) {
 func TestInvalidConfig(t *testing.T) {
 	for _, cfg := range []systemone.Config{
 		{Model: "model"},
+		{BaseURL: "https://example.org", Model: "model", Timeout: -1},
 		{BaseURL: "https://example.org", Model: " "},
 		{BaseURL: "/api/v1", Model: "model"},
 		{BaseURL: "https://user@example.org", Model: "model"},
@@ -86,8 +87,48 @@ func TestInvalidConfig(t *testing.T) {
 	}
 }
 
+type countingCodec struct {
+	ct.StandardJSON
+	writes, reads int
+}
+
+func (c *countingCodec) Marshal(v any) ([]byte, error) {
+	c.writes++
+	return c.StandardJSON.Marshal(v)
+}
+
+func (c *countingCodec) Unmarshal(data []byte, v any) error {
+	c.reads++
+	return c.StandardJSON.Unmarshal(data, v)
+}
+
+func TestCustomTransport(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/decisions" {
+			t.Errorf("unexpected request to %s", r.URL)
+		}
+		io.WriteString(w, `{"answers":{"p0_1":{"type":"choice","choice":"independent"}}}`)
+	}))
+	defer srv.Close()
+	codec := new(countingCodec)
+	// Only the server's transport trusts its test certificate.
+	order, err := systemone.New(systemone.Config{
+		BaseURL: srv.URL, Model: "test", Transport: srv.Client().Transport, JSON: codec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := order(t.Context(), []ct.Operation{{Name: "a"}, {Name: "b"}})
+	if codec.writes != 1 || codec.reads != 2 {
+		t.Fatal("codec bypassed", codec)
+	}
+	if err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+}
+
 func TestUnavailableAndRedirect(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/redirect":
 			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
@@ -99,7 +140,7 @@ func TestUnavailableAndRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, path := range []string{"redirect", "unavailable"} {
-		order, err := systemone.New(systemone.Config{BaseURL: srv.URL, Model: "test", Path: path})
+		order, err := systemone.New(systemone.Config{BaseURL: srv.URL, Model: "test", Path: path, Transport: srv.Client().Transport})
 		if err != nil {
 			t.Fatal(err)
 		}

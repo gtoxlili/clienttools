@@ -55,7 +55,7 @@ func (r *Run) offer(ctx context.Context, i *invocation, lease int64) (Result, er
 		}
 	}
 	v.Deadline = until.UnixMilli()
-	ok, err := r.b.store.Swap(ctx, k, s, v.change(until))
+	ok, err := r.b.save(ctx, k, s, v, until)
 	if err != nil {
 		return outcome(NotExecuted, "store_error"), err
 	}
@@ -100,7 +100,7 @@ func (r *Run) received(v record) Result {
 		}
 		r.mu.Unlock()
 	}
-	if v.Result.Status == OK && !accepts(r.b.tools[v.Name].output, v.Result.Value) {
+	if validate := r.b.tools[v.Name].output; v.Result.Status == OK && validate != nil && validate(v.Result.Value) != nil {
 		return outcome(Unknown, "invalid_output")
 	}
 	return *v.Result
@@ -156,7 +156,7 @@ func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, c
 		if s.Value == "" {
 			return outcome(Unknown, "evidence_lost"), cause
 		}
-		v, err := parse(s)
+		v, err := r.b.parse(s)
 		if err != nil {
 			return outcome(Unknown, "store_error"), err
 		}

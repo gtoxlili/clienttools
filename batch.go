@@ -5,6 +5,7 @@
 package clienttools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,9 +69,10 @@ func (r *Run) prepare(c Call, i *invocation) Outcome {
 	if c.Input == nil {
 		c.Input = struct{}{}
 	}
-	raw, err := json.Marshal(c.Input)
+	raw, err := r.b.json.Marshal(c.Input)
+	raw = bytes.Trim(raw, " \t\r\n")
 	d := r.b.tools[c.Name]
-	if err != nil || !validJSON(raw) || raw[0] != '{' || !accepts(d.input, raw) {
+	if err != nil || !validJSON(r.b.json, raw) || raw[0] != '{' || d.input(raw) != nil {
 		return refused("invalid_input", err)
 	}
 	i.raw = raw
@@ -153,9 +155,12 @@ func (r *Run) dispatch(ctx context.Context, calls []Call, out []Outcome) {
 	for n, c := range calls {
 		i := &items[n]
 		i.start, i.name = time.Now(), c.Name
-		i.sig = Signal{Type: "call", Run: r.id, ID: randomID()}
+		id, idErr := r.b.randomID()
+		i.sig = Signal{Type: "call", Run: r.id, ID: id}
 		if err := errors.Join(ctx.Err(), r.ctx.Err()); err != nil {
 			out[n] = refused("cancelled", err)
+		} else if idErr != nil {
+			out[n] = refused("id_error", idErr)
 		} else {
 			out[n] = r.prepare(c, i)
 		}

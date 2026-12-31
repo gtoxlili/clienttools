@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -55,6 +56,11 @@ type Option func(*Broker)
 // WithStore uses shared coordination instead of private process memory.
 func WithStore(s store.Store) Option { return func(b *Broker) { b.store = s } }
 
+// WithRandom uses a concurrency-safe source of cryptographically secure
+// random bytes for run IDs, call IDs and single-use grants. Defaults to
+// crypto/rand.Reader. A read failure never issues an ID or a grant.
+func WithRandom(source io.Reader) Option { return func(b *Broker) { b.random = source } }
+
 // WithTimeouts sets the independent windows for claiming and reporting.
 // Defaults are 10s and 30s. A call context deadline caps both windows.
 func WithTimeouts(claim, report time.Duration) Option {
@@ -93,6 +99,9 @@ func WithOrderer(order Orderer) Option { return func(b *Broker) { b.orderer = or
 // and authorization policy across replicas.
 type Broker struct {
 	store              store.Store
+	json               JSONCodec
+	schemas            SchemaCompiler
+	random             io.Reader
 	limit              int
 	group              func(context.Context, string) string
 	orderer            Orderer
@@ -106,11 +115,18 @@ type Broker struct {
 // New compiles a trusted tool catalog. A client can advertise only names.
 func New(tools []Tool, options ...Option) (*Broker, error) {
 	b := &Broker{
-		store: &store.Memory{}, tools: make(map[string]*definition),
-		claim: 10 * time.Second, report: 30 * time.Second, ttl: time.Hour,
+		store:   &store.Memory{},
+		json:    StandardJSON{},
+		schemas: offlineSchemas{},
+		random:  rand.Reader,
+		tools:   make(map[string]*definition),
+		claim:   10 * time.Second, report: 30 * time.Second, ttl: time.Hour,
 	}
 	for _, o := range options {
 		o(b)
+	}
+	if b.json == nil || b.schemas == nil || b.random == nil {
+		return nil, errors.New("clienttools: missing JSON codec, schema compiler or random source")
 	}
 	if b.limit < 0 {
 		return nil, errors.New("clienttools: negative concurrency limit")
@@ -122,7 +138,7 @@ func New(tools []Tool, options ...Option) (*Broker, error) {
 		if b.tools[t.Name] != nil {
 			return nil, fmt.Errorf("clienttools: duplicate tool %q", t.Name)
 		}
-		d, err := compile(t)
+		d, err := b.compile(t)
 		if err != nil {
 			return nil, fmt.Errorf("clienttools: tool %q: %w", t.Name, err)
 		}
@@ -147,10 +163,12 @@ type Run struct {
 	available map[string]bool
 }
 
-func randomID() string {
+func (b *Broker) randomID() (string, error) {
 	var v [16]byte
-	rand.Read(v[:])
-	return hex.EncodeToString(v[:])
+	if _, err := io.ReadFull(b.random, v[:]); err != nil {
+		return "", fmt.Errorf("clienttools: random source: %w", err)
+	}
+	return hex.EncodeToString(v[:]), nil
 }
 
 func digest(v string) string {
@@ -192,8 +210,12 @@ func (b *Broker) Open(ctx context.Context, scope string, m Manifest, notify Noti
 	if err != nil {
 		return nil, err
 	}
+	id, err := b.randomID()
+	if err != nil {
+		return nil, err
+	}
 	r := &Run{
-		b: b, ctx: ctx, id: randomID(), scope: scope, owner: digest(m.Key),
+		b: b, ctx: ctx, id: id, scope: scope, owner: digest(m.Key),
 		notify: notify, allowed: make(map[string]bool), available: available,
 	}
 	group := scope

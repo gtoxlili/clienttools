@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -21,7 +19,9 @@ import (
 	ct "github.com/gtoxlili/clienttools"
 	"github.com/gtoxlili/clienttools/store"
 	"github.com/gtoxlili/clienttools/store/redisstore"
+	"github.com/gtoxlili/clienttools/store/rueidisstore"
 	"github.com/redis/go-redis/v9"
+	"github.com/redis/rueidis"
 )
 
 const key = "1234567890abcdef1234567890abcdef"
@@ -65,6 +65,28 @@ func redisBackend(t *testing.T) store.Store {
 	t.Cleanup(func() { s.Close() })
 	return s
 }
+
+func rueidisBackend(t *testing.T) store.Store {
+	t.Helper()
+	addr := os.Getenv("CLIENTTOOLS_REDIS")
+	if addr == "" {
+		t.Skip("set CLIENTTOOLS_REDIS to run Redis conformance tests")
+	}
+	c, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{addr}, ForceSingleClient: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	s := rueidisstore.New(c)
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return s
+}
+
+func TestRedisDrivers(t *testing.T) { contract(t, rueidisBackend(t), redisBackend(t)) }
 
 func TestMemory(t *testing.T) { s := &store.Memory{}; contract(t, s, s) }
 func TestRedis(t *testing.T)  { contract(t, redisBackend(t), redisBackend(t)) }
@@ -305,25 +327,36 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
-func TestHTTP(t *testing.T) {
+func TestExchangeJSON(t *testing.T) {
 	b := broker(t, &store.Memory{})
-	h := b.Handler(func(r *http.Request) (string, error) { return r.Header.Get("X-Test-Scope"), nil })
-	for _, test := range []struct {
-		method, typ, scope, body string
-		want                     int
-	}{
-		{"GET", "", "", "", 405}, {"POST", "text/plain", "a", "{}", 415}, {"POST", "application/json", "", "{}", 403},
-		{"POST", "application/json", "a", "{}{}", 400}, {"POST", "application/json", "a", strings.Repeat(" ", 129<<10), 400},
-		{"POST", "application/json", "a", fmt.Sprintf(`{"id":%q,"run":%q,"key":%q}`, key, key, key), 409},
-	} {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(test.method, "/", strings.NewReader(test.body))
-		r.Header.Set("Content-Type", test.typ)
-		r.Header.Set("X-Test-Scope", test.scope)
-		h.ServeHTTP(w, r)
-		if w.Code != test.want || w.Header().Get("Cache-Control") != "no-store" {
-			t.Error(w.Code, test.want)
+	run := start(t, b, "room", func(ctx context.Context, s ct.Signal) error {
+		c := command(s)
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return err
 		}
+		frame := string(raw)
+		atLimit := frame + strings.Repeat(" ", (128<<10)-len(frame))
+		for _, bad := range []string{
+			frame + "{}",
+			frame + "garbage",
+			frame[:len(frame)-1] + `,"scope":"room"}`,
+			atLimit + " ",
+		} {
+			if g, err := b.ExchangeJSON(ctx, "room", strings.NewReader(bad)); !errors.Is(err, ct.ErrInvalid) || g != nil {
+				return fmt.Errorf("malformed frame returned grant=%v, err=%v", g != nil, err)
+			}
+		}
+		// Rejected frames must leave the offer available to the owner.
+		g, err := b.ExchangeJSON(ctx, "room", strings.NewReader(atLimit))
+		if err != nil {
+			return err
+		}
+		_, err = b.Exchange(ctx, "room", ack(c, g, "42"))
+		return err
+	})
+	if result, err := run.Call(t.Context(), "read", nil); err != nil || result.Status != ct.OK || string(result.Value) != "42" {
+		t.Fatal(result, err)
 	}
 }
 
@@ -488,4 +521,33 @@ func (s *observedStore) Read(ctx context.Context, k store.Key) (store.Snapshot, 
 		s.key = k
 	}
 	return s.Store.Read(ctx, k)
+}
+
+func TestRedisDriverWakeup(t *testing.T) {
+	sender := redisBackend(t)
+	receiver := rueidisBackend(t)
+	k := store.Key{Scope: fmt.Sprintf("wake-%d", time.Now().UnixNano())}
+	changed, release := receiver.(store.Watcher).Watch(k)
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// Subscription startup is asynchronous. Only a delivered Pub/Sub
+	// message can unblock this test, regardless of polling behavior.
+	for {
+		prev, err := sender.Read(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, err := sender.Swap(ctx, k, prev, store.Change{Data: "active", Expires: prev.Now.Add(5 * time.Second)})
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		select {
+		case <-changed:
+			return
+		case <-ctx.Done():
+			t.Fatal("missing cross-driver wakeup")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }

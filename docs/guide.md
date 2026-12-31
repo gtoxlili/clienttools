@@ -52,12 +52,50 @@ var catalog = []ct.Tool{
 
 Keep tool names distinct from server tools. A name describes a stable contract across your supported client versions. When semantics change incompatibly, use a distinct name until old clients retire. Catalog order determines model order. Parameters default to an object accepting no fields. Schemas use JSON Schema (default draft 2020-12) with external resource loading disabled.
 
+### Application dependencies
+
+`ct.New(catalog)` uses `encoding/json`, an offline JSON Schema compiler, `crypto/rand.Reader` and an in-memory store. Options apply to one broker. For example, an application using Sonic can supply its existing codec and add strict command decoding.
+
+```go
+import (
+    "bytes"
+
+    "github.com/bytedance/sonic"
+    ct "github.com/gtoxlili/clienttools"
+)
+
+type appJSON struct{ sonic.API }
+
+func (j appJSON) UnmarshalStrict(data []byte, dst any) error {
+    d := j.NewDecoder(bytes.NewReader(data))
+    d.DisallowUnknownFields()
+    return d.Decode(dst)
+}
+
+func newBrokerWithJSON(catalog []ct.Tool) (*ct.Broker, error) {
+    codec := appJSON{sonic.Config{
+        CopyString: true, SortMapKeys: true, ValidateString: true,
+    }.Froze()}
+    return ct.New(catalog, ct.WithJSON(codec))
+}
+```
+
+The [codec](../codec.go) handles arguments, schema metadata, queue and call records, incoming JSON commands and grants written by `cthttp.Handler`. A custom route can use `broker.JSON().Marshal(grant)` or its own response writer. The optional System One client accepts the same codec in `Config.JSON`. Embed `ct.StandardJSON` to override only selected methods.
+
+Use concurrent implementations that respect JSON tags, raw values, exact integer fields and buffer ownership. `Valid` must check a single complete document. `UnmarshalStrict` must reject unknown envelope fields, including nested fields. Test malformed suffixes and missing values. A codec must never repair an invalid command. Replicas must agree on the record format. The broker keeps receipt identity on a fixed encoding so an identical retry can reach a replica with different formatting settings.
+
+- **Schemas.** `ct.WithSchemaCompiler(compiler)` accepts a [compiler](../schema.go) with `Compile([]byte) (func([]byte) error, error)`. It runs once per input and declared output at broker construction. Return a concurrency-safe validator that reads the supplied JSON, preserves numeric precision and rejects invalid values. Disable remote references. Invalid input prevents dispatch. A rejected success value yields `unknown`.
+- **Randomness.** `ct.WithRandom(reader)` accepts a concurrency-safe cryptographic `io.Reader`. Each ID and single-use grant needs 16 fresh random bytes. A failed read stops that operation. Keep the default unless your host already supplies a secure source.
+- **Time.** The [store](../store/store.go) supplies the authoritative clock for lease and claim decisions. Local deadlines, cancellation and elapsed durations use Go contexts and timers.
+
 ### Authenticate both legs
+
+For a `net/http` server, import `github.com/gtoxlili/clienttools/cthttp`. If upgrading from `broker.Handler(authenticatedScope)`, replace that call with `cthttp.Handler(broker, authenticatedScope)`. The endpoint and client stay the same.
 
 ```go
 broker, err := ct.New(catalog, ct.WithAuthorize(canUse))
 if err != nil { return err }
-mux.Handle("POST /threads/{thread}/tools", broker.Handler(authenticatedScope))
+mux.Handle("POST /threads/{thread}/tools", cthttp.Handler(broker, authenticatedScope))
 ```
 
 The application supplies these functions.
@@ -66,6 +104,52 @@ The application supplies these functions.
 - `canUse(ctx context.Context, scope, name string) bool` is optional. It filters the catalog at open and checks again at claim. Provide authentication context on **both** paths. Revocation prevents new grants. The host and the local handler own resource-level authorization and approval.
 
 The most recent successful `Open` per scope replaces the previous generation. Include a trusted pane or work ID if parallel runs must remain independent. If the host has its own single-writer session lease, enforce admission and start ordering there first. An old delayed start request can otherwise replace a newer run. Do not accept an arbitrary scope or run replacement from the model.
+
+### Other HTTP frameworks
+
+Keep your native router and authentication middleware. For example, in Fiber v3, `authenticatedScope` takes a `fiber.Ctx` and returns the trusted scope for this thread. The same web client works with either route.
+
+```go
+import (
+    "bytes"
+
+    "github.com/gofiber/fiber/v3"
+    ct "github.com/gtoxlili/clienttools"
+    "github.com/gtoxlili/clienttools/cthttp"
+)
+
+func mount(app *fiber.App, broker *ct.Broker, authenticatedScope func(fiber.Ctx) (string, error)) {
+    app.Post("/threads/:thread/tools", func(c fiber.Ctx) error {
+        c.Set("Cache-Control", "no-store")
+        scope, err := authenticatedScope(c)
+        if err != nil { return c.Status(fiber.StatusForbidden).Send(nil) }
+        status, grant := cthttp.Exchange(c.Context(), broker, scope,
+            c.Get("Content-Type"), bytes.NewReader(c.BodyRaw()))
+        if grant == nil { return c.Status(status).Send(nil) }
+        return c.JSON(grant)
+    })
+}
+```
+
+`cthttp.Exchange` checks the content type, rejects unknown fields, trailing data and bodies over 128 KiB, and returns the [protocol status](protocol.md#from-inventory-to-receipt). Route only POST requests. Pass your authenticated context through to the broker. Apply origin, CSRF and rate policies in your middleware. Set an ingress limit too if the framework buffers the body before calling your route.
+
+### Other transports
+
+Authenticate each message and keep grant replies private to the requesting client. The host owns framing. Both entry points work without importing the HTTP adapter.
+
+- For a JSON frame, call `broker.ExchangeJSON(ctx, scope, bytes.NewReader(frame))`. Pass exactly one message. The decoder reads to EOF and applies the same strict 128 KiB limit as the HTTP adapter.
+- For a typed RPC, enforce limits in your codec and pass a `ct.Command` directly to `broker.Exchange(ctx, scope, cmd)`.
+
+Both return `(*ct.Grant, error)`. Pair either with the web SDK's [Transport](../web/src/index.ts) or a native implementation.
+
+| Go result | Client transport |
+| --- | --- |
+| Non-nil grant and no error | Resolve `claim` with the grant |
+| Nil grant and no error | Resolve `report` with `true` |
+| `ct.ErrGone` or `ct.ErrInvalid` | Resolve `claim` with `null` or `report` with `false` |
+| Coordination or delivery error | Reject the promise. The SDK may retry an identical report once |
+
+All routes use the same claim and receipt state. Keep using the run's `notify` callback for signals, independently of how clients respond.
 
 ### Bind the current document
 
@@ -90,7 +174,7 @@ const client = createClient({
 
 Send `client.manifest()` in the authenticated start request. Use one binding per run, keep the same object through reconnects, and call `client.close()` when the run ends, identity changes or the pane is disposed. Page reload creates a new binding. A focus change or background tab may matter to your application. Express those requirements in `available` and recheck them after asynchronous work before applying effects.
 
-A string URL uses the built-in JSON POST adapter. A fetch wrapper can inject authorization. Preserve the supplied method, abort signal, redirect and cache settings. Avoid generic middleware that retries claims or substitutes an HTML login page. For a native client, implement the [wire protocol](protocol.md) directly.
+A string URL uses the built-in JSON POST adapter. A fetch wrapper can inject authorization. Preserve the supplied method, abort signal, redirect and cache settings. Avoid generic middleware that retries claims or substitutes an HTML login page. See [web dependencies](../web/README.md#host-dependencies) for codecs, timeouts and retry filtering. For a native client, implement the [wire protocol](protocol.md) directly.
 
 ### Integrate the agent loop
 
@@ -119,6 +203,14 @@ Independent calls can overlap. Declare shared reads and exclusive writes on tool
 The client refreshes its inventory on each report. During idle time the server has a snapshot. A changed condition can lead to a refusal at execution time. Capabilities added while there are no calls become visible on the next report or new run. Additional privileges denied at open require a new run.
 
 ## Multiple replicas
+
+Pick the adapter matching your existing Redis client. Both use the same keys, scripts, server clock and Pub/Sub channel. A go-redis replica can offer a call and a rueidis replica can handle its receipt.
+
+| Client | Import | Constructor |
+| --- | --- | --- |
+| go-redis v9 | `github.com/gtoxlili/clienttools/store/redisstore` | `redisstore.New(client)` |
+| rueidis | `github.com/gtoxlili/clienttools/store/rueidisstore` | `rueidisstore.New(client)` |
+| Other Redis driver | `github.com/gtoxlili/clienttools/store/rediscas` | `rediscas.New(driver)` |
 
 ```go
 import (
@@ -149,7 +241,9 @@ Close the store once on shutdown, before closing the Redis client. Use the same 
 
 Use Redis 6.2+ with primary reads, finite connection and operation timeouts, and a non-evicting policy for live state. For go-redis, enable `ContextTimeoutEnabled` so network I/O observes context deadlines. Keep the database private. A key prefix is shared by all brokers in the same database, so include your application's namespace in scope when sharing.
 
-One subscription per store wakes local waiters, with a one-second recheck for missed notifications. A pending call holds no dedicated Redis connection. The scripts use TIME, GET, SET PXAT, DEL and PUBLISH with EVALSHA/EVAL. Pub/Sub carries opaque IDs. A call's input is removed on grant. Call evidence expires one minute after its current deadline. The run fence has a separate lifetime.
+One subscription per built-in store wakes local waiters, with a one-second recheck for missed notifications. A pending call holds no dedicated Redis connection. The scripts use TIME, GET, SET PXAT, DEL and PUBLISH with EVALSHA/EVAL. Pub/Sub carries opaque IDs. A call's input is removed on grant. Call evidence expires one minute after its current deadline. The run fence has a separate lifetime.
+
+For another Redis client, implement [`rediscas.Driver`](../store/rediscas/redis.go). Prepare each Lua script once and return a concurrent function that executes it on the primary and reads its array of strings. Return errors for uncertain writes. Implement `rediscas.Subscriber` for wakeups. Without it, waiters poll with bounded backoff and the same atomic scripts still coordinate replicas.
 
 ## Observability
 

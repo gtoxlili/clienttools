@@ -118,7 +118,7 @@ func (r *Run) updateQueue(ctx context.Context, releasing bool, edit func(*queue,
 		}
 		var q queue
 		if s.Value != "" {
-			if err := json.Unmarshal([]byte(s.Value), &q); err != nil {
+			if err := r.b.json.Unmarshal([]byte(s.Value), &q); err != nil {
 				return nil, err
 			}
 		}
@@ -135,7 +135,7 @@ func (r *Run) updateQueue(ctx context.Context, releasing bool, edit func(*queue,
 			for _, t := range q {
 				expiry = max(expiry, t.Until)
 			}
-			data, err := json.Marshal(q)
+			data, err := r.b.marshalState(q)
 			if err != nil {
 				return nil, err
 			}

@@ -78,15 +78,20 @@ stream.on("run-finished", () => client.close())
 The client advertises names. Your server owns descriptions, schemas and permissions. Register the broker once, with a callback that authenticates each request and derives its scope.
 
 ```go
-import ct "github.com/gtoxlili/clienttools"
+import (
+    ct "github.com/gtoxlili/clienttools"
+    "github.com/gtoxlili/clienttools/cthttp"
+)
 
 broker, err := ct.New([]ct.Tool{{
     Name:        "read_selection",
     Description: "Read the IDs of layers selected in this editor.",
 }})
 if err != nil { return err }
-mux.Handle("/client-tools", broker.Handler(authenticatedScope))
+mux.Handle("/client-tools", cthttp.Handler(broker, authenticatedScope))
 ```
+
+Using [Fiber or another HTTP framework](docs/guide.md#other-http-frameworks)? Call `cthttp.Exchange` inside your route. The core package accepts [JSON frames and typed commands](docs/guide.md#other-transports) directly, without a `net/http` dependency.
 
 ### 3. Call it in your agent loop
 
@@ -124,7 +129,9 @@ A tool call can time out before the browser takes it, or after the browser has a
 
 **Replay and retries.** The stream carries an opaque notification. One authenticated claimant gets the arguments. Replaying the event cannot grant the same call twice while the coordinator retains its history. A lost receipt can be retransmitted without running the handler again. A fresh invocation is a new operation.
 
-**Deployment.** The default coordinator runs in memory. Share a [Redis store](docs/guide.md#multiple-replicas) across replicas or implement the [two-method Store](store/store.go). SSE and HTTP are one integration. You can use your own transport without opening another persistent connection to the client.
+**Deployment.** The default coordinator runs in memory. Share [Redis](docs/guide.md#multiple-replicas) across replicas using go-redis or rueidis, or implement the [two-method Store](store/store.go). Both Redis drivers can serve the same run.
+
+**Bring your own dependencies.** Reuse an existing [JSON codec and schema compiler](docs/guide.md#application-dependencies) on the server and [request client, codec and timers](web/README.md#host-dependencies) in the browser. Each instance has its own settings.
 
 **Boundaries.** Exactly-once external effects require application-level safeguards. Long-lived approvals and user submissions belong in a durable workflow. See [execution guarantees](docs/protocol.md) and [how this compares with other approaches](docs/design.md).
 

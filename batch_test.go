@@ -113,7 +113,7 @@ func (e *endpoint) quiet(t *testing.T) {
 }
 
 func TestBatch(t *testing.T) {
-	for _, backend := range []string{"memory", "redis", "without-watch"} {
+	for _, backend := range []string{"memory", "redis", "mixed-redis", "without-watch"} {
 		t.Run(backend, func(t *testing.T) {
 			var one, two store.Store
 			switch backend {
@@ -122,6 +122,8 @@ func TestBatch(t *testing.T) {
 				two = one
 			case "redis":
 				one, two = redisBackend(t), redisBackend(t)
+			case "mixed-redis":
+				one, two = redisBackend(t), rueidisBackend(t)
 			default:
 				one = struct{ store.Store }{&store.Memory{}}
 				two = one

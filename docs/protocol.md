@@ -2,7 +2,7 @@
 
 [Integration](guide.md) · [Go exchange](../exchange.go) · [TypeScript client](../web/src/index.ts)
 
-A host can carry the following JSON over any authenticated transport. The HTTP adapter uses one POST endpoint. All identifiers in this example are illustrative.
+A host can carry the following JSON over any authenticated transport. The [HTTP adapter](../cthttp/http.go) uses one POST endpoint. See [framework integration](guide.md#other-http-frameworks) and [other transports](guide.md#other-transports). All identifiers in this example are illustrative.
 
 ## From inventory to receipt
 
@@ -52,7 +52,7 @@ The HTTP adapter returns 200 with a grant, or 204 when a receipt is accepted. A 
 | 409 | No available claim or report for this binding, including replay, replacement and expiry |
 | 503 | Coordination error. The attempted write may have taken effect |
 
-A report may be retransmitted unchanged. The SDK makes one additional report attempt on a transport exception or HTTP 5xx. It does not automatically retry claims. A repeated signal can attempt another claim, which only succeeds if no earlier grant was issued. No endpoint exists for handing an outstanding grant to another window.
+A report may be retransmitted unchanged. By default the SDK makes one additional report attempt on a transport exception or HTTP 5xx. The HTTP adapter reuses the encoded bytes. A host can suppress the retry with `retryReport`. The SDK does not automatically retry claims. A repeated signal can attempt another claim, which only succeeds if no earlier grant was issued. No endpoint exists for handing an outstanding grant to another window.
 
 **Cancellation.** A signal with `"type":"cancel"` and the same run and call IDs asks the binding to abort the matching task. The server sends this best-effort when it gives up with an uncertain outstanding call. A compliant handler checks its signal and target before each effect. Once granted, an effect cannot be forcibly recalled. A client can also close its binding on a local stop.
 
@@ -72,7 +72,7 @@ Non-success results have a code, optional message, and no value. A successful re
 ## Limits and trust
 
 - The default claim and report windows are 10 and 30 seconds. The run fence expires after one hour. A call deadline can shorten both windows. Clock skew, network delay and non-cooperative handlers can delay local stopping. These numbers bound eligibility, not hard real-time response latency.
-- Tool names and reason codes match `^[a-zA-Z0-9_-]{1,64}$`. A snapshot holds at most 256 names. Arguments must be a JSON object. Arguments and successful values are limited to 64 KiB each, messages to 1,024 UTF-8 bytes and HTTP bodies to 128 KiB. Use opaque references for large data. Encode IDs outside the JS safe integer range as strings.
+- Tool names and reason codes match `^[a-zA-Z0-9_-]{1,64}$`. A snapshot holds at most 256 names. Arguments must be a JSON object. Arguments and successful values are limited to 64 KiB each, error messages to 1,024 UTF-8 bytes and JSON commands read by `ExchangeJSON` (including HTTP bodies) to 128 KiB. Use opaque references for large data. Encode IDs outside the JS safe integer range as strings.
 - Grant tokens and binding keys are random bearer secrets. The coordinator stores their digests. Use TLS and authenticated, same-origin requests in production. Protect against CSRF, XSS, session reuse and unauthorized stream access. Protect the store and enforce rate limits. Possession of the key by another script or a malicious client defeats window isolation.
 - The tool catalog, stream publisher and coordinator are trusted. Treat client data and model inputs as untrusted. Schema checks cannot establish identity, data provenance or user consent.
 - The core supports parallel invocations with independent IDs. A fresh `Call` creates a fresh operation, even with identical arguments. Do not infer business idempotence from stream deduplication. Durable effects need application-level idempotency keys or reconciliation.

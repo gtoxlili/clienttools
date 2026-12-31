@@ -22,3 +22,18 @@ void manifest;
 createClient({ read: 42 }, { transport: "/tools" });
 // @ts-expect-error No action payload can be sent on the event stream.
 client.handle({ type: "call", run: "x", id: "y", input: {} });
+
+const request = (url: string, init: RequestInit, opts?: { timeoutMs?: number }) =>
+  fetch(url, { ...init, ...opts });
+createClient({ read: (_, { budgetMs }) => budgetMs }, {
+  transport: http("/tools", request, JSON),
+  retryReport: error => error instanceof TypeError,
+  randomBytes: count => crypto.getRandomValues(new Uint8Array(count)),
+  clock: {
+    now: () => performance.now(),
+    after(ms, callback) {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
+  },
+});

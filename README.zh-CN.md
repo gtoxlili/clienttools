@@ -78,14 +78,19 @@ stream.on("run-finished", () => client.close())
 ### 2. 在 Go 服务启动时定义可信工具
 
 ```go
-import ct "github.com/gtoxlili/clienttools"
+import (
+    ct "github.com/gtoxlili/clienttools"
+    "github.com/gtoxlili/clienttools/cthttp"
+)
 
 broker, err := ct.New([]ct.Tool{{
     Name: "read_selection", Description: "Read the IDs of layers selected in this editor.",
 }})
 if err != nil { return err }
-mux.Handle("/client-tools", broker.Handler(authenticatedScope))
+mux.Handle("/client-tools", cthttp.Handler(broker, authenticatedScope))
 ```
+
+核心包不依赖 `net/http`。标准库服务用上面的 `cthttp.Handler`。使用 [Fiber 等 HTTP 框架](docs/guide.md#other-http-frameworks)时，在原有路由中调用 `cthttp.Exchange`，复用请求校验和状态码映射。[其他传输方式](docs/guide.md#other-transports)可以把单条 JSON 消息交给 `broker.ExchangeJSON`，或把已解码的 `ct.Command` 交给 `broker.Exchange`。
 
 工具描述、入参规范和可选的成功回执规范由服务端提供。`authenticatedScope` 是宿主的认证回调，每次请求都要通过登录身份和会话归属重新计算作用域。建议把租户、用户、登录代次、会话等字段组成无歧义的键，避免直接信任请求体里的身份。
 
@@ -109,6 +114,28 @@ result, err := run.Call(ctx, "read_selection", nil)
 初次可见的工具来自服务端目录、授权和客户端清单的交集。领取时服务端再次检查授权，执行前客户端再次判断可用性。回执会带回最新清单，较旧的并发回执不会覆盖新清单。示例中的提交工具只有在当前窗口存在预览时才出现。
 
 可以直接对照[服务端入口](examples/studio/main.go)、[模型循环](examples/studio/model.go)、[工具契约](examples/studio/agent.go)和[客户端实现](examples/studio/public/app.js)。本地引用方法见[接入指南](docs/guide.md#use-a-local-checkout)。
+
+## 复用应用已有的依赖
+
+默认调用 `ct.New(tools)` 即可。已有统一的 JSON 库、Schema 校验器和 Redis 连接时，在创建实例时传入。
+
+```go
+storage := rueidisstore.New(redisClient)
+defer storage.Close()
+
+broker, err := ct.New(tools,
+    ct.WithJSON(codec),
+    ct.WithSchemaCompiler(compiler),
+    ct.WithStore(storage),
+)
+```
+
+- **JSON** 支持按实例替换编码、解码、完整文档校验和严格解码。可以嵌入 `ct.StandardJSON` 只覆盖部分方法。参见 [Sonic 接入示例](docs/guide.md#application-dependencies)。跨实例识别同一份回执时使用固定编码规则。
+- **Schema** 在启动时为工具入参和声明的输出分别编译校验函数。自定义实现需要支持并发、保留数字精度并禁止加载外部资源。
+- **Redis** 使用 go-redis 时选 `redisstore.New`，使用 rueidis 时选 `rueidisstore.New`。两种驱动可以共同处理同一轮调用。其他驱动可适配 [`rediscas.Driver`](store/rediscas/redis.go)，可选的订阅接口影响唤醒延迟，原子协调由同一套脚本保证。
+- **Web** 可注入请求函数、JSON 编解码器、时钟和安全随机源，也可以接管整个 `Transport`。通过 `claimTimeoutMs` 设定本地领取超时，`retryReport` 可阻止对永久错误的回执重试。执行函数能从 `budgetMs` 读到扣除领取耗时后的剩余预算。详见 [Web SDK](web/README.md#host-dependencies)。
+
+服务端默认使用系统安全随机源，可通过 `ct.WithRandom` 注入支持并发的密码学安全随机源。调用归属、一次性领取、回执不可更改和协调器时钟仍按统一协议执行。
 
 ## 一轮调用多个工具
 
@@ -143,6 +170,8 @@ broker, err := ct.New(tools, ct.WithOrderer(order))
 ```
 
 `BaseURL` 包含版本和网关前缀，SDK 默认追加 `/decisions`。直连 TypeSafe 时使用 `BaseURL: "https://api.typesafe.ai/v1"` 和 `Path: "systemone"`。模型名按服务商提供的完整 ID 原样传递。启用后，工具名、描述和已校验参数会发送给指定的判定服务，可能产生费用。
+
+通过 `systemone.Config.Transport` 传入已有的 `http.RoundTripper`，可以复用连接池、代理、证书或链路追踪。用 `Config.JSON` 指定编解码器，用 `Config.Timeout` 设置超时，默认五秒。适配器禁止重定向。已有自己的判定协议时，可以通过 `ct.WithOrderer` 传入判定函数。
 
 模型可能多判或漏判依赖，必须互斥的操作仍要声明读写范围。单个判断缺失或不确定时，只约束相关调用对。整个判定服务出错时，仅当前批次改为按序执行，并发出 `ordering_fallback` 事件。详见[并发调度和故障边界](docs/concurrency.md)。
 
