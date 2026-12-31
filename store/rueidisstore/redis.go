@@ -24,6 +24,11 @@ func New(client rueidis.Client) *Store {
 	return rediscas.New(driver{client})
 }
 
+// NewSignals shares the subscription and wakeup logic with custom Redis stores.
+func NewSignals(client rueidis.Client, channel string) *rediscas.Signals {
+	return rediscas.NewSignals(driver{client}, channel)
+}
+
 type driver struct{ client rueidis.Client }
 
 func (d driver) Prepare(source string) rediscas.Script {

@@ -62,6 +62,8 @@ go get github.com/gtoxlili/clienttools@v0.1.0
 pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
 ```
 
+The commands above install the original release. For `Drain`, `BatchFunc` and the matching browser lifecycle, use [a local checkout](docs/guide.md#use-a-local-checkout) or a later pair that includes them.
+
 The web tag ships compiled ESM and TypeScript declarations directly from GitHub. Keep your runtime, tool registry, authentication and event stream. The examples below use your application's `canvas`, `startRun` and `stream`. See [local setup](docs/guide.md#use-a-local-checkout) for development.
 
 ### 1. Expose an existing function
@@ -121,6 +123,8 @@ Return the serialized `result` to the model with its original tool-call ID. The 
 
 Declare shared reads with `ct.Reads("cursor")` and exclusive writes with `ct.Writes("cursor")` on `Tool.Access`. A cursor move and a device query can overlap. A subsequent read of that cursor waits for the move. Each reply keeps its original position in `run.Batch(ctx, calls)`.
 
+For immediate results use `run.BatchFunc(ctx, calls, finish)`. The caller receives each `finish(index, outcome)` serially in completion order. The returned slice stays in input order. `Call.Context` can narrow the time budget for an individual operation. `Outcome.ID` identifies it in local diagnostics.
+
 The same rules apply across replicas with a shared Redis store. For dependencies hidden in tool semantics, the optional [System One adapter](systemone/systemone.go) can add ordering constraints. Choose the service URL and model independently of the main agent. [See scheduling examples and guarantees](docs/concurrency.md).
 
 ## What happens if the tab disappears?
@@ -133,6 +137,8 @@ A tool call can time out before the browser takes it, or after the browser has a
 | `not_executed` | No grant was issued, or the client explicitly declined before acting. |
 | `failed` | The client reported a failure. Partial effects are possible. |
 | `unknown` | The operation may have taken effect. No definitive result is available. |
+
+**Stopping.** Use `broker.Drain(ctx, scope, run.ID(), grace)` to block new grants while allowing existing claimants to report for a bounded interval. Keep the run open until the calls settle. `run.Close()`, `broker.Stop` and replacement revoke the binding immediately. [Run lifetime](docs/guide.md#lifetimes-and-concurrency) covers the client and server sides.
 
 **Replay and retries.** The stream carries an opaque notification. One authenticated claimant gets the arguments. Replaying the event cannot grant the same call twice while the coordinator retains its history. A lost receipt can be retransmitted without running the handler again. A fresh invocation is a new operation.
 

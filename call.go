@@ -20,7 +20,7 @@ import (
 // (cancellation, delivery and coordination); ordinary tool outcomes use Status.
 func (r *Run) Call(ctx context.Context, name string, input any) (Result, error) {
 	var out [1]Outcome
-	r.dispatch(ctx, []Call{{Name: name, Input: input}}, out[:])
+	r.dispatch(ctx, []Call{{Name: name, Input: input}}, out[:], nil)
 	return out[0].Result, out[0].Err
 }
 
@@ -31,7 +31,7 @@ func (r *Run) offer(ctx context.Context, i *invocation, lease int64) (Result, er
 	if err != nil {
 		return outcome(NotExecuted, "store_error"), err
 	}
-	if s.Run != r.id || s.Value != "" {
+	if s.Run != r.id || s.DrainUntil != 0 || s.Value != "" {
 		return outcome(NotExecuted, "inactive"), nil
 	}
 	until := s.Now.Add(r.b.claim)
@@ -75,10 +75,10 @@ func (r *Run) offer(ctx context.Context, i *invocation, lease int64) (Result, er
 	return r.await(ctx, k, changed, sendErr, i)
 }
 
-func (r *Run) abort(ctx context.Context, id string) {
+func (r *Run) interrupt(ctx context.Context, id, kind string) {
 	// A grant already in flight cannot be recalled. Give cooperative
 	// clients a chance to abort without re-sending the original event.
-	abort := Signal{Type: "cancel", Run: r.id, ID: id}
+	abort := Signal{Type: kind, Run: r.id, ID: id}
 	cancelCtx, done := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	_ = r.notify(cancelCtx, abort)
 	done()
@@ -117,13 +117,13 @@ func (v record) unresolved(code string) Result {
 // by withdrawing the offer with the same CAS as a competing claim. Losing
 // the race requires reading the new evidence, never guessing from the timer.
 func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, cause error, i *invocation) (result Result, err error) {
-	confirmed, expired := false, false
+	confirmed, expired, draining := false, false, false
 	defer func() {
 		if !confirmed && result.Status == Unknown {
 			if expired {
 				i.holdUntil = 0
 			}
-			r.abort(ctx, k.Call)
+			r.interrupt(ctx, k.Call, "cancel")
 		}
 	}()
 	backoff := 10 * time.Millisecond
@@ -171,6 +171,20 @@ func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, c
 		if s.Run != r.id {
 			return v.unresolved("inactive"), cause
 		}
+		if s.DrainUntil != 0 {
+			if v.Token == "" {
+				return outcome(NotExecuted, "draining"), cause
+			}
+			if !draining {
+				draining = true
+				r.interrupt(ctx, k.Call, "drain")
+				continue
+			}
+			if s.Now.UnixMilli() >= s.DrainUntil && s.DrainUntil < v.Deadline {
+				return outcome(Unknown, "drain_timeout"), cause
+			}
+			v.Deadline = min(v.Deadline, s.DrainUntil)
+		}
 		left := time.UnixMilli(v.Deadline).Sub(s.Now)
 		if left <= 0 {
 			expired = true
@@ -179,7 +193,7 @@ func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, c
 			}
 			return outcome(Unknown, "receipt_timeout"), cause
 		}
-		if cause != nil {
+		if cause != nil && !draining {
 			ok, err := r.b.store.Swap(readCtx, k, s, store.Change{})
 			if err != nil {
 				return outcome(Unknown, "store_error"), errors.Join(cause, err)
@@ -198,7 +212,7 @@ func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, c
 		select {
 		case <-timer.C:
 		case <-changed:
-		case <-ctx.Done():
+		case <-readCtx.Done():
 		}
 		timer.Stop()
 	}

@@ -322,6 +322,48 @@ func TestHardConflictSurvivesOrdering(t *testing.T) {
 	}
 }
 
+func TestBatchPerCallContextAndStreamingFinish(t *testing.T) {
+	type ctxKey struct{}
+	var mu sync.Mutex
+	seenCtx := map[string]string{}
+	e := newEndpoint(t, &store.Memory{}, "room", "", ct.WithObserver(func(ctx context.Context, ev ct.Event) {
+		if tag, ok := ctx.Value(ctxKey{}).(string); ok {
+			mu.Lock()
+			seenCtx[ev.Signal.ID+":"+ev.Phase] = tag
+			mu.Unlock()
+		}
+	}))
+	early := make(chan ct.Outcome, 2)
+	c1Ctx := context.WithValue(t.Context(), ctxKey{}, "first")
+	c2Ctx := context.WithValue(t.Context(), ctxKey{}, "second")
+	done := make(chan []ct.Outcome, 1)
+	go func() {
+		done <- e.BatchFunc(t.Context(), []ct.Call{{Name: "free", Context: c1Ctx}, {Name: "read", Context: c2Ctx}}, func(_ int, o ct.Outcome) { early <- o })
+	}()
+	a, b := e.claim(t, e.b), e.claim(t, e.b)
+	// Reply to the second claimed call first and confirm OnFinish fires before the first finishes.
+	e.reply(t, b)
+	firstDone := take(t, early)
+	if firstDone.ID != b.ID || firstDone.Status != ct.OK {
+		t.Fatalf("expected second call to finish early with matching ID, got %+v vs %s", firstDone, b.ID)
+	}
+	e.reply(t, a)
+	secondDone := take(t, early)
+	if secondDone.ID != a.ID || secondDone.Status != ct.OK {
+		t.Fatalf("expected first call to finish with matching ID, got %+v vs %s", secondDone, a.ID)
+	}
+	got := take(t, done)
+	if got[0].ID == "" || got[1].ID == "" || got[0].ID == got[1].ID {
+		t.Fatalf("expected distinct outcome IDs, got %+v", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seenCtx[got[0].ID+":offered"] != "first" || seenCtx[got[0].ID+":finished"] != "first" ||
+		seenCtx[got[1].ID+":offered"] != "second" || seenCtx[got[1].ID+":finished"] != "second" {
+		t.Fatalf("per-call observer context lost: %+v", seenCtx)
+	}
+}
+
 func TestCancelledGrantKeepsReservation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -362,4 +404,66 @@ func TestDependencyFanOut(t *testing.T) {
 			t.Fatal(o)
 		}
 	}
+}
+
+func TestOrdererProtectsNonAdjacentDependencyAfterCancellation(t *testing.T) {
+	e := newEndpoint(t, &store.Memory{}, "room", "", ct.WithOrderer(func(context.Context, []ct.Operation) ([]ct.Dependency, error) {
+		return []ct.Dependency{{Before: 0, After: 2}}, nil
+	}))
+	middle, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan ct.Outcome, 1)
+	done := make(chan []ct.Outcome, 1)
+	go func() {
+		done <- e.BatchFunc(t.Context(), []ct.Call{{Name: "write"}, {Name: "both", Context: middle}, {Name: "other"}}, func(i int, o ct.Outcome) {
+			if i == 1 {
+				finished <- o
+			}
+		})
+	}()
+	a := e.claim(t, e.b)
+	take(t, e.queued)
+	take(t, e.queued)
+	cancel()
+	if b := take(t, finished); b.Status != ct.NotExecuted {
+		t.Fatal(b)
+	}
+	select {
+	case call := <-e.signals:
+		t.Fatalf("successor overtook predecessor: %v", call)
+	case <-time.After(50 * time.Millisecond):
+	}
+	e.reply(t, a)
+	e.reply(t, e.claim(t, e.b))
+	if out := take(t, done); out[0].Status != ct.OK || out[2].Status != ct.OK {
+		t.Fatal(out)
+	}
+}
+
+func TestBatchUsesEarliestDeadlineAndCallerCallback(t *testing.T) {
+	e := newEndpoint(t, &store.Memory{}, "room", "")
+	for _, shortBatch := range []bool{true, false} {
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		batch, call := short, t.Context()
+		if !shortBatch {
+			batch, call = call, batch
+		}
+		done := e.batch(batch, ct.Call{Name: "free", Context: call})
+		cmd := command(take(t, e.signals))
+		g, err := e.b.Exchange(t.Context(), e.scope, cmd)
+		if err != nil || g.BudgetMS <= 0 || g.BudgetMS > 1000 {
+			t.Fatal(g, err)
+		}
+		e.reply(t, ack(cmd, g, "null"))
+		if take(t, done)[0].Status != ct.OK {
+			t.Fatal("missing result")
+		}
+	}
+	defer func() {
+		if recover() != "consumer" {
+			t.Fatal("callback did not panic on caller")
+		}
+	}()
+	e.BatchFunc(t.Context(), []ct.Call{{Name: "missing"}, {Name: "missing"}}, func(int, ct.Outcome) { panic("consumer") })
 }

@@ -13,9 +13,10 @@ import (
 )
 
 type entry struct {
-	data    string
-	expires time.Time
-	timer   *time.Timer
+	data       string
+	drainUntil int64
+	expires    time.Time
+	timer      *time.Timer
 }
 
 // Memory is an in-process store. Its zero value is ready for use.
@@ -34,6 +35,9 @@ func (m *Memory) read(key Key) Snapshot {
 		return ""
 	}
 	s := Snapshot{Now: now, Run: get(Key{Scope: key.Scope})}
+	if s.Run != "" {
+		s.DrainUntil = m.items[Key{Scope: key.Scope}].drainUntil
+	}
 	if key.Call != "" {
 		s.Value = get(key)
 	}
@@ -53,10 +57,13 @@ func (m *Memory) Swap(ctx context.Context, key Key, old Snapshot, next Change) (
 		return false, err
 	}
 	s := m.read(key)
-	if s.Run != old.Run || s.Value != old.Value || (!next.Before.IsZero() && !s.Now.Before(next.Before)) {
+	if s.Run != old.Run || s.DrainUntil != old.DrainUntil || s.Value != old.Value || (!next.Before.IsZero() && !s.Now.Before(next.Before)) {
 		return false, nil
 	}
 	if e := m.items[key]; e != nil {
+		if next.DrainUntil != 0 {
+			next.Expires = e.expires
+		}
 		e.timer.Stop()
 		delete(m.items, key)
 	}
@@ -64,7 +71,7 @@ func (m *Memory) Swap(ctx context.Context, key Key, old Snapshot, next Change) (
 		if m.items == nil {
 			m.items = make(map[Key]*entry)
 		}
-		e := &entry{data: next.Data, expires: next.Expires}
+		e := &entry{drainUntil: next.DrainUntil, data: next.Data, expires: next.Expires}
 		m.items[key] = e
 		e.timer = time.AfterFunc(time.Until(e.expires), func() {
 			m.mu.Lock()

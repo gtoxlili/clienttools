@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createClient, failed, http, notExecuted } from "@gtoxlili/clienttools";
+import { createClient, failed, http, notExecuted, unknown } from "@gtoxlili/clienttools";
 
 const event = { type: "call", id: "a".repeat(32), run: "b".repeat(32) };
 const grant = { name: "read", input: {}, token: "c".repeat(32), budgetMs: 1000 };
@@ -55,20 +55,25 @@ test("duplicate delivery and an interrupted report execute only once", async () 
 });
 
 test("only explicit outcomes carry diagnostics to the model", async () => {
-  for (const [handler, expected] of [
-    [() => { throw notExecuted("changed"); }, { status: "not_executed", code: "changed" }],
-    [() => { throw failed("locked", "Layer locked"); }, { status: "failed", code: "locked", message: "Layer locked" }],
-    [() => { throw Error("secret"); }, { status: "unknown", code: "exception" }],
-    [() => ({ x: NaN }), { status: "unknown", code: "exception" }],
-    [() => 1n, { status: "unknown", code: "exception" }],
-    [() => {}, { status: "ok", value: null }],
+  const errors = [];
+  for (const [handler, expected, wantError] of [
+    [() => { throw notExecuted("changed"); }, { status: "not_executed", code: "changed" }, false],
+    [() => { throw failed("locked", "Layer locked"); }, { status: "failed", code: "locked", message: "Layer locked" }, false],
+    [() => { throw unknown("host_timeout", "No host reply"); }, { status: "unknown", code: "host_timeout", message: "No host reply" }, false],
+    [() => { throw Error("secret"); }, { status: "unknown", code: "exception" }, true],
+    [() => ({ x: NaN }), { status: "unknown", code: "exception" }, true],
+    [() => 1n, { status: "unknown", code: "exception" }, true],
+    [() => {}, { status: "ok", value: null }, false],
   ]) {
     let result;
-    const c = createClient({ read: handler }, { transport: { ...transport,
-      async report(body) { result = body.result; return true; },
-    } });
+    const before = errors.length;
+    const c = createClient({ read: handler }, {
+      transport: { ...transport, async report(body) { result = body.result; return true; } },
+      onError: (err, phase) => errors.push([err, phase]),
+    });
     await c.handle(event);
     assert.deepEqual(result, expected);
+    assert.equal(errors.length - before, wantError ? 1 : 0);
   }
 });
 
@@ -209,4 +214,66 @@ test("codec failures after execution report uncertainty without leaking errors",
   });
   assert.equal(await c.handle(event), true);
   assert.deepEqual(result, { status: "unknown", code: "exception" });
+});
+
+test("draining interrupts execution but keeps a completed receipt deliverable", async () => {
+  const began = Promise.withResolvers(), reports = [];
+  let claims = 0;
+  const c = createClient({ read: (_, { signal }) => {
+    began.resolve();
+    return new Promise(resolve => signal.addEventListener("abort", () => resolve(42)));
+  } }, { transport: {
+    async claim() { claims++; return grant; },
+    async report(request, signal) {
+      assert.equal(signal.aborted, false);
+      reports.push(request.result);
+      return true;
+    },
+  } });
+  const call = c.handle(event);
+  await began.promise;
+  await c.handle({ ...event, type: "drain" });
+  assert.equal(await c.handle({ ...event, id: "f".repeat(32) }), false);
+  assert.equal(await call, true);
+  assert.equal(claims, 1);
+  assert.deepEqual(reports, [{ status: "ok", value: 42 }]);
+  assert.deepEqual(c.manifest().tools, []);
+  c.close();
+});
+
+test("drain during claim refuses the late grant and hard close aborts the report", async () => {
+  const ready = Promise.withResolvers();
+  let executed = false;
+  const c = createClient({ read: () => { executed = true; } }, { transport: {
+    async claim() { return grant; },
+    async report(request, signal) {
+      ready.resolve(request.result);
+      return new Promise(resolve => signal.addEventListener("abort", () => resolve(false)));
+    },
+  } });
+  const call = c.handle(event);
+  c.drain();
+  assert.deepEqual(await ready.promise, { status: "not_executed", code: "unavailable" });
+  c.close();
+  assert.equal(await call, false);
+  assert.equal(executed, false);
+});
+
+test("a failed target precondition withdraws the tool and retains its reason", async () => {
+  let changed = false, report;
+  const c = createClient({ read: () => assert.fail("stale target") }, {
+    available() {
+      if (changed) throw notExecuted("target_changed");
+      return true;
+    },
+    transport: {
+      async claim() { changed = true; return grant; },
+      async report(body) { report = body; return true; },
+    },
+  });
+  assert.deepEqual(c.manifest().tools, ["read"]);
+  assert.equal(await c.handle(event), true);
+  assert.deepEqual(report.result, { status: "not_executed", code: "target_changed" });
+  assert.deepEqual(report.inventory.tools, []);
+  c.close();
 });

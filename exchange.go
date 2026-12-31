@@ -132,6 +132,10 @@ func (b *Broker) ExchangeJSON(ctx context.Context, scope string, body io.Reader)
 // from authenticated host state. A successful report returns (nil, nil).
 // An identical report can be acknowledged again while retained.
 func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant, error) {
+	return b.exchange(ctx, scope, c, false)
+}
+
+func (b *Broker) exchange(ctx context.Context, scope string, c Command, retry bool) (*Grant, error) {
 	start := time.Now()
 	if scope == "" || !c.valid(b.json) {
 		return nil, ErrInvalid
@@ -152,6 +156,14 @@ func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant,
 		return nil, ErrGone
 	}
 	deadline := time.UnixMilli(v.Deadline)
+	if s.DrainUntil != 0 {
+		if c.Result == nil {
+			return nil, ErrGone
+		}
+		if until := time.UnixMilli(s.DrainUntil); until.Before(deadline) {
+			deadline = until
+		}
+	}
 	if !s.Now.Before(deadline) {
 		return nil, ErrGone
 	}
@@ -208,6 +220,11 @@ func (b *Broker) Exchange(ctx context.Context, scope string, c Command) (*Grant,
 		return nil, err
 	}
 	if !ok {
+		// A concurrent drain changes the fence even for an eligible report.
+		// Re-read once under the sealed fence. Claims are never replayed.
+		if !retry && c.Result != nil && s.DrainUntil == 0 {
+			return b.exchange(ctx, scope, c, true)
+		}
 		return nil, ErrGone
 	}
 	b.event(ctx, start, event)

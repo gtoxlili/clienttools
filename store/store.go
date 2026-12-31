@@ -22,9 +22,12 @@ type Key struct {
 // Snapshot is one consistent read. A missing or expired field is "".
 // Now is coordinator time, shared by every broker using this store.
 type Snapshot struct {
-	Now   time.Time
-	Run   string
-	Value string
+	Now time.Time
+	Run string
+	// DrainUntil is the coordinator's Unix millisecond deadline for final
+	// receipts. Zero permits new work. It is part of the run fence.
+	DrainUntil int64
+	Value      string
 }
 
 // Store implementations must be safe for concurrent use. Reads and swaps
@@ -32,7 +35,7 @@ type Snapshot struct {
 type Store interface {
 	Read(context.Context, Key) (Snapshot, error)
 
-	// Swap atomically verifies Run and Value against a fresh snapshot, and
+	// Swap atomically verifies Run, DrainUntil and Value against a fresh snapshot, and
 	// that the store clock is strictly before Before (zero disables the
 	// deadline). A mismatch returns false, nil. For an empty Call, replace
 	// Run, otherwise replace Value. Empty Data deletes the target. Never
@@ -43,9 +46,12 @@ type Store interface {
 // Change replaces one value. Expires is an absolute cleanup time. Before
 // fences late writes independently of how long evidence must be retained.
 type Change struct {
-	Data    string
-	Expires time.Time
-	Before  time.Time
+	Data string
+	// A nonzero value on a run change seals that generation for receipts
+	// only, preserving its original expiry. Replacements start unsealed.
+	DrainUntil int64
+	Expires    time.Time
+	Before     time.Time
 }
 
 // Watcher is an optional latency optimization. Watch returns a coalescing

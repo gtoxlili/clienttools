@@ -2,7 +2,9 @@
 // Copyright (c) 2026 gtoxlili
 // Licensed under MIT + NO ANTHROPIC License (MITNA-1.0). See LICENSE.
 
-import { createClient, http, type Handler, type Manifest } from "@gtoxlili/clienttools";
+import { createClient, failed, http, notExecuted, unknown, type Handler, type Manifest } from "@gtoxlili/clienttools";
+
+void [notExecuted("x"), failed("y", "msg"), unknown("z", "msg")];
 
 const position: Handler<{ x: number }> = ({ x }, { signal }) => signal.aborted ? null : x;
 const client = createClient({

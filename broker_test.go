@@ -156,6 +156,83 @@ func contract(t *testing.T, producer, receiver store.Store) {
 		}
 	}
 
+	t.Run("drain preserves existing evidence and seals new grants", func(t *testing.T) {
+		r := start(t, a, scope, send)
+		claimed := read(ctx, r)
+		c := command(take(t, signals))
+		g := claim(t, c)
+		waiting := read(ctx, r)
+		offered := command(take(t, signals))
+		if err := b.Drain(ctx, scope, r.ID(), 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		reject(t, scope, offered, ct.ErrGone)
+		check(t, take(t, waiting), ct.NotExecuted, "draining")
+		if !errors.Is(r.Active(ctx), ct.ErrGone) {
+			t.Fatal("still active")
+		}
+		check(t, take(t, read(ctx, r)), ct.NotExecuted, "inactive")
+		report(t, ack(c, g, "7"))
+		check(t, take(t, claimed), ct.OK, "")
+	})
+	t.Run("drain deadline is absolute", func(t *testing.T) {
+		r := start(t, a, scope, send)
+		pending := read(ctx, r)
+		c := command(take(t, signals))
+		g := claim(t, c)
+		if err := b.Drain(ctx, scope, r.ID(), 120*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Drain(ctx, scope, r.ID(), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		check(t, take(t, pending), ct.Unknown, "drain_timeout")
+		reject(t, scope, ack(c, g, "5"), ct.ErrGone)
+	})
+
+	t.Run("a longer drain cannot extend a grant", func(t *testing.T) {
+		short := broker(t, producer, ct.WithTimeouts(time.Second, 125*time.Millisecond))
+		r := start(t, short, scope, send)
+		pending := read(ctx, r)
+		c := command(take(t, signals))
+		grant := claim(t, c)
+		if err := b.Drain(ctx, scope, r.ID(), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		check(t, take(t, pending), ct.Unknown, "receipt_timeout")
+		reject(t, scope, ack(c, grant, "7"), ct.ErrGone)
+	})
+
+	t.Run("a report racing drain retries only its compare", func(t *testing.T) {
+		r := start(t, a, scope, send)
+		pending := read(ctx, r)
+		c := command(take(t, signals))
+		grant := claim(t, c)
+		receiver := broker(t, &beforeSwap{Store: receiver, before: func() {
+			if err := a.Drain(ctx, scope, r.ID(), time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}})
+		if _, err := receiver.Exchange(ctx, scope, ack(c, grant, "7")); err != nil {
+			t.Fatal(err)
+		}
+		check(t, take(t, pending), ct.OK, "")
+	})
+
+	t.Run("a claim racing drain cannot reuse its snapshot", func(t *testing.T) {
+		r := start(t, a, scope, send)
+		pending := read(ctx, r)
+		c := command(take(t, signals))
+		receiver := broker(t, &beforeSwap{Store: receiver, before: func() {
+			if err := a.Drain(ctx, scope, r.ID(), time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}})
+		if g, err := receiver.Exchange(ctx, scope, c); !errors.Is(err, ct.ErrGone) || g != nil {
+			t.Fatal(g, err)
+		}
+		check(t, take(t, pending), ct.NotExecuted, "draining")
+	})
 	t.Run("one grant and one immutable receipt", func(t *testing.T) {
 		r := start(t, a, scope, send)
 		if tools := r.Tools(); len(tools) != 1 || tools[0].Name != "read" {
@@ -550,4 +627,15 @@ func TestRedisDriverWakeup(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+type beforeSwap struct {
+	store.Store
+	before func()
+	once   sync.Once
+}
+
+func (s *beforeSwap) Swap(ctx context.Context, k store.Key, old store.Snapshot, next store.Change) (bool, error) {
+	s.once.Do(s.before)
+	return s.Store.Swap(ctx, k, old, next)
 }

@@ -4,7 +4,7 @@
 
 /** An opaque event on the application's existing run stream. */
 export interface Signal {
-  type: "call" | "cancel";
+  type: "call" | "drain" | "cancel";
   run: string;
   id: string;
 }
@@ -88,7 +88,7 @@ export interface Options<Name extends string> {
   claimTimeoutMs?: number;
   /** Veto the one permitted retry after a transport exception. */
   retryReport?: (error: unknown) => boolean;
-  /** Synchronous, side-effect free. Checked again immediately before dispatch. */
+  /** Synchronous, side-effect free. Throw notExecuted to report a specific precondition failure. */
   available?: (name: Name) => boolean;
   /** Local diagnostics only. Exceptions are never copied to model output. */
   onError?: (error: unknown, phase: "claim" | "execute" | "report" | "retry" | "available") => void;
@@ -98,6 +98,8 @@ export interface Client {
   manifest(): Manifest;
   /** Resolves true only when this delivery received a report acknowledgement. */
   handle(signal: Signal): Promise<boolean>;
+  /** Block new dispatch and ask handlers to stop, keeping the receipt path open. */
+  drain(): void;
   /** Revoke this binding and abort cooperative handlers. */
   close(): void;
 }
@@ -116,6 +118,11 @@ export function notExecuted(code: string, message?: string): Error {
 /** Throw for an explicit failure. This does not assert a rollback. */
 export function failed(code: string, message?: string): Error {
   return new Outcome({ status: "failed", code, ...(message && { message }) });
+}
+
+/** Throw when an effect may have happened, but its outcome cannot be confirmed. */
+export function unknown(code: string, message?: string): Error {
+  return new Outcome({ status: "unknown", code, ...(message && { message }) });
 }
 
 class Rejected extends Error {}
@@ -203,27 +210,38 @@ export function createClient<const T extends Record<string, Handler<never>>>(
   const bytes = options.randomBytes ? options.randomBytes(16) : crypto.getRandomValues(new Uint8Array(16));
   if (bytes.length !== 16) throw new RangeError("Expected 16 random bytes");
   const key = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-  const running = new Map<string, AbortController>();
+  // Execution can be interrupted while the transport still owes evidence.
+  const running = new Map<string, { transport: AbortController; execution: AbortController }>();
+  let draining = false;
+  function drain() {
+    draining = true;
+    for (const task of running.values()) task.execution.abort();
+  }
   let revision = 0;
   let closed = false;
 
   function observe(error: unknown, phase: Parameters<NonNullable<typeof options.onError>>[1]) {
     try { options.onError?.(error, phase); } catch { /* diagnostics are isolated */ }
   }
-  function available(name: Name) {
-    if (closed) return false;
+  function available(name: Name, dispatch = false) {
+    if (closed || draining) return false;
     try { return options.available?.(name) ?? true; }
-    catch (error) { observe(error, "available"); return false; }
+    catch (error) {
+      if (error instanceof Outcome && error.result.status === "not_executed") {
+        if (dispatch) throw error;
+      } else observe(error, "available");
+      return false;
+    }
   }
-  const inventory = () => names.filter(available);
+  const inventory = () => names.filter(name => available(name));
 
   async function execute(grant: Grant, execution: Execution): Promise<Receipt> {
     const name = grant.name as Name;
     const handler = tools.get(name);
-    if (!handler || !available(name) || execution.signal.aborted) {
-      return { status: "not_executed", code: "unavailable" };
-    }
     try {
+      if (!handler || !available(name, true) || execution.signal.aborted) {
+        return { status: "not_executed", code: "unavailable" };
+      }
       return success(json, await handler(grant.input, execution));
     } catch (error) {
       if (error instanceof Outcome) {
@@ -240,13 +258,19 @@ export function createClient<const T extends Record<string, Handler<never>>>(
     if (closed || !event || !idPattern.test(event.run) || !idPattern.test(event.id)) return false;
     const identity = event.run + event.id;
     if (event.type === "cancel") {
-      running.get(identity)?.abort();
+      running.get(identity)?.transport.abort();
       return false;
     }
-    if (event.type !== "call" || running.has(identity)) return false;
+    if (event.type === "drain") {
+      if (running.has(identity)) drain();
+      return false;
+    }
+    if (draining || event.type !== "call" || running.has(identity)) return false;
     const control = new AbortController();
     const { signal } = control;
-    running.set(identity, control);
+    const execution = new AbortController();
+    signal.addEventListener("abort", () => execution.abort(), { once: true });
+    running.set(identity, { transport: control, execution });
     const claim = { run: event.run, id: event.id, key };
     let stop: (() => void) | undefined;
     let phase: "claim" | "report" = "claim";
@@ -263,7 +287,7 @@ export function createClient<const T extends Record<string, Handler<never>>>(
       if (!Number.isFinite(left) || left <= 0) return false;
       stop();
       stop = clock.after(Math.min(left, 2147483647), () => control.abort());
-      const result = await execute(grant, { id: claim.id, signal, budgetMs: left });
+      const result = await execute(grant, { id: claim.id, signal: execution.signal, budgetMs: left });
       if (signal.aborted) return false;
       const report = { ...claim, token: grant.token, result, inventory: {
         revision: ++revision, tools: inventory(),
@@ -288,9 +312,10 @@ export function createClient<const T extends Record<string, Handler<never>>>(
   return {
     manifest: () => ({ key, tools: inventory() }),
     handle,
+    drain,
     close() {
       closed = true;
-      for (const task of running.values()) task.abort();
+      for (const task of running.values()) task.transport.abort();
     },
   };
 }

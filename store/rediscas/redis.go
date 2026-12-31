@@ -40,14 +40,26 @@ type Subscriber interface {
 // Store uses one Redis Cluster slot per scope. Only the scripts change state.
 type Store struct {
 	read, swap Script
-	close      func() error
-	hub        wakeup.Hub
+	*Signals
+}
+
+// Signals fans out low-latency hints for Redis stores with their own atomic
+// scripts. Publish "scope:call" on the channel, or "scope:" for a run change.
+type Signals struct {
+	close func() error
+	hub   wakeup.Hub
 }
 
 // New borrows a driver. Without Subscriber, brokers poll on a bounded backoff.
 func New(driver Driver) *Store {
-	s := &Store{read: driver.Prepare(read), swap: driver.Prepare(swap)}
-	if sub, ok := driver.(Subscriber); ok {
+	sub, _ := driver.(Subscriber)
+	return &Store{read: driver.Prepare(read), swap: driver.Prepare(swap), Signals: NewSignals(sub, channel)}
+}
+
+// NewSignals subscribes once for all waiters. A nil subscriber enables polling.
+func NewSignals(sub Subscriber, channel string) *Signals {
+	s := &Signals{}
+	if sub != nil {
 		stop := sub.Subscribe(channel, func(payload string) {
 			if scope, call, ok := strings.Cut(payload, ":"); ok {
 				s.hub.Notify(scope, call)
@@ -59,7 +71,7 @@ func New(driver Driver) *Store {
 }
 
 // Close stops the subscription without closing the borrowed client.
-func (s *Store) Close() error {
+func (s *Signals) Close() error {
 	if s.close == nil {
 		return nil
 	}
@@ -67,7 +79,7 @@ func (s *Store) Close() error {
 }
 
 // Watch returns a coalescing signal, or nil if the driver has no subscriber.
-func (s *Store) Watch(k store.Key) (<-chan struct{}, func()) {
+func (s *Signals) Watch(k store.Key) (<-chan struct{}, func()) {
 	if s.close == nil {
 		return nil, func() {}
 	}
@@ -97,7 +109,15 @@ func (s *Store) Read(ctx context.Context, k store.Key) (store.Snapshot, error) {
 		return store.Snapshot{}, err
 	}
 	us, err := strconv.ParseInt(a[1], 10, 64)
-	return store.Snapshot{Now: time.Unix(sec, us*1000), Run: a[2], Value: a[3]}, err
+	if err != nil {
+		return store.Snapshot{}, err
+	}
+	run, deadline, draining := strings.Cut(a[2], ":")
+	snap := store.Snapshot{Now: time.Unix(sec, us*1000), Run: run, Value: a[3]}
+	if draining {
+		snap.DrainUntil, err = strconv.ParseInt(deadline, 10, 64)
+	}
+	return snap, err
 }
 
 // The CAS checks both the run fence and the precise previous call state.
@@ -113,6 +133,8 @@ if (redis.call('GET',KEYS[1]) or '') ~= ARGV[1] or
 local key = KEYS[tonumber(ARGV[4])]
 if ARGV[5] == '' then
   redis.call('DEL',key)
+elseif ARGV[9] == 'drain' then
+  redis.call('SET',key,ARGV[5],'KEEPTTL')
 else
   redis.call('SET',key,ARGV[5],'PXAT',ARGV[6])
 end
@@ -125,9 +147,17 @@ func (s *Store) Swap(ctx context.Context, k store.Key, old store.Snapshot, next 
 	if k.Call == "" {
 		target = "1"
 	}
+	if old.DrainUntil != 0 {
+		old.Run += ":" + strconv.FormatInt(old.DrainUntil, 10)
+	}
+	mode := ""
+	if next.DrainUntil != 0 {
+		next.Data += ":" + strconv.FormatInt(next.DrainUntil, 10)
+		mode = "drain"
+	}
 	a, err := s.swap(ctx, keys(k), []string{
 		old.Run, old.Value, strconv.FormatInt(next.Before.UnixMilli(), 10),
-		target, next.Data, strconv.FormatInt(next.Expires.UnixMilli(), 10), channel, k.Scope + ":" + k.Call,
+		target, next.Data, strconv.FormatInt(next.Expires.UnixMilli(), 10), channel, k.Scope + ":" + k.Call, mode,
 	})
 	if err != nil {
 		return false, err

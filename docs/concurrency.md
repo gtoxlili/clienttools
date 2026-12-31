@@ -29,6 +29,18 @@ out := run.Batch(ctx, []ct.Call{
 
 The time zone can arrive first. Position waits for the cursor change. Each outcome keeps its input index. Pair `out[i].Result` with the original model call ID and keep `out[i].Err` and `out[i].Elapsed` for diagnostics. An invalid call occupies its own result slot without preventing unrelated work. `Batch` waits for every outcome.
 
+### Streaming a batch
+
+```go
+out := run.BatchFunc(ctx, calls, func(index int, done ct.Outcome) {
+    publishResult(index, done.Result)
+})
+```
+
+Workers send completion indexes to a buffer sized for the batch. The caller invokes `finish` serially, in completion order, after each worker has released its slot or left a bounded reservation. A slow callback delays other notifications without holding up execution. A callback panic cancels pending work and propagates on the caller after the workers exit. `out[i]` still corresponds to `calls[i]`. Use `Outcome.ID` to correlate local events with the coordinator's call ID.
+
+When set, `Call.Context` supplies the individual operation's values and cancellation. The earliest of its deadline, the batch deadline and the run deadline bounds a grant. Shared admission and ordering use the batch context. An individually cancelled operation can leave the queue before its predecessor finishes, so adjacent conflicts cannot substitute for a required dependency between nonadjacent calls.
+
 Ordering controls **attempts**. A failure does not automatically suppress the next call. When B actually requires the value or confirmed success of A, give the result of A to the agent or host before constructing B.
 
 ## Declare resource access

@@ -54,14 +54,18 @@ The HTTP adapter returns 200 with a grant, or 204 when a receipt is accepted. A 
 
 A report may be retransmitted unchanged. By default the SDK makes one additional report attempt on a transport exception or HTTP 5xx. The HTTP adapter reuses the encoded bytes. A host can suppress the retry with `retryReport`. The SDK does not automatically retry claims. A repeated signal can attempt another claim, which only succeeds if no earlier grant was issued. No endpoint exists for handing an outstanding grant to another window.
 
-**Cancellation.** A signal with `"type":"cancel"` and the same run and call IDs asks the binding to abort the matching task. The server sends this best-effort when it gives up with an uncertain outstanding call. A compliant handler checks its signal and target before each effect. Once granted, an effect cannot be forcibly recalled. A client can also close its binding on a local stop.
+**Drain.** A successful `Broker.Drain` transitions a running generation to draining. Offers and claims stop atomically. A pending offer settles as `not_executed / draining`. A claimant can still report before the earlier of its grant deadline and the coordinator's drain deadline. A second drain cannot extend either. With no receipt, the earlier deadline determines `unknown / receipt_timeout` or `unknown / drain_timeout`. Closing, replacing or stopping the generation revokes even that right. A receipt already accepted remains evidence.
+
+The best-effort `"type":"drain"` signal identifies an outstanding call using its run and call IDs. It asks that binding to stop execution while preserving the report path. A client can initiate the same transition locally. Hard cancellation closes the report path too.
+
+**Cancellation.** A signal with `"type":"cancel"` and the same run and call IDs asks the binding to abort the matching task. The server sends this best-effort when it gives up with an uncertain outstanding call. A compliant handler checks its signal and target before each effect. Once granted, an effect cannot be forcibly recalled. A client should close its binding on destruction or identity loss.
 
 ## Outcomes
 
 | Result | Evidence | Examples |
 | --- | --- | --- |
 | `{"status":"ok","value":null}` | Confirmed success | Void handler, acknowledged navigation |
-| `{"status":"not_executed","code":"claim_timeout"}` | No grant, or a refusal before any effect | Unavailable capability, invalid arguments, authorization revoked, stale target |
+| `{"status":"not_executed","code":"claim_timeout"}` | No grant, or a refusal before invoking the operation | Unavailable capability, invalid arguments, authorization revoked, stale target |
 | `{"status":"failed","code":"device_error"}` | Explicitly reported failure | The device returned a definitive error, possibly after partial work |
 | `{"status":"unknown","code":"receipt_timeout"}` | The effect may have happened | Lost reply, unhandled exception, invalid success value, missing coordination evidence |
 
@@ -87,7 +91,7 @@ The store must retain reservations until expiry and use a consistent clock acros
 
 ## Coordinator contract
 
-[Store](../store/store.go) has two methods. Read returns coordinator time, the current generation and an opaque call value from one consistent snapshot. Swap compares both values and checks the write deadline atomically. With an empty call ID it changes only the active generation. Otherwise it changes only that call. A failed comparison writes nothing. A lost connection may yield an indeterminate write. A custom implementation can optionally provide Watch for low latency. Without it the broker rechecks with bounded backoff.
+[Store](../store/store.go) has two methods. Read returns coordinator time, the current generation, `DrainUntil` (Unix milliseconds, zero while running) and an opaque call value from one consistent snapshot. Swap atomically compares the generation, drain deadline and call value and checks the write deadline. A drain preserves the original generation expiry. A host with its own lease can include the generation and drain fence in that lease and compare them in its own store. `rediscas.NewSignals` and `rueidisstore.NewSignals` provide optional wakeups for such stores. With an empty call ID it changes only the active generation. Otherwise it changes only that call. A failed comparison writes nothing. A lost connection may yield an indeterminate write. A custom implementation can optionally provide Watch for low latency. Without it the broker rechecks with bounded backoff.
 
 Redis performs the comparison and write in [one Lua script](https://redis.io/docs/latest/interact/programmability/eval-intro/). The memory implementation uses a mutex. At most one grant per call requires a single authoritative history. [Redis failover can roll back acknowledged writes](https://redis.io/docs/latest/commands/wait/). Restoring an earlier unclaimed record can make it grantable again. Process loss destroys in-memory state. A missing call record after publication is unknown. Pub/Sub loss alone delays observation without changing the decision.
 

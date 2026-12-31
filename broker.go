@@ -30,7 +30,7 @@ type Manifest struct {
 // Signal is the entire event to put on the host's replayable stream.
 // It contains neither arguments nor authority to execute.
 type Signal struct {
-	Type string `json:"type"` // "call" or "cancel"
+	Type string `json:"type"` // "call", "drain" or "cancel"
 	Run  string `json:"run"`
 	ID   string `json:"id"`
 }
@@ -265,6 +265,43 @@ func (r *Run) stop() error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), cleanupTimeout)
 	defer cancel()
 	return r.b.Stop(ctx, r.scope, r.id)
+}
+
+// Active checks the authoritative generation before continuing work.
+// A replaced, closed or draining generation returns ErrGone.
+func (r *Run) Active(ctx context.Context) error {
+	s, err := r.b.store.Read(ctx, store.Key{Scope: digest(r.scope)})
+	if err != nil {
+		return err
+	}
+	if s.Run != r.id || s.DrainUntil != 0 {
+		return ErrGone
+	}
+	return nil
+}
+
+// Drain seals this generation against offers and claims. Already granted
+// operations can report until the earlier of their deadline and the end of
+// grace. Repeated drains cannot extend the window. Keep the run alive until
+// outstanding calls settle, then Close it. Stop and replacement are immediate.
+func (b *Broker) Drain(ctx context.Context, scope, run string, grace time.Duration) error {
+	if scope == "" || !validID(run) || grace < time.Millisecond {
+		return ErrInvalid
+	}
+	k := store.Key{Scope: digest(scope)}
+	for {
+		s, err := b.store.Read(ctx, k)
+		if err != nil {
+			return err
+		}
+		if s.Run != run || s.DrainUntil != 0 {
+			return nil
+		}
+		ok, err := b.store.Swap(ctx, k, s, store.Change{Data: run, DrainUntil: s.Now.Add(grace).UnixMilli()})
+		if err != nil || ok {
+			return err
+		}
+	}
 }
 
 // Stop revokes new offers, claims and reports for the specified generation.

@@ -60,6 +60,8 @@ go get github.com/gtoxlili/clienttools@v0.1.0
 pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
 ```
 
+上面两条命令安装首版。`Drain`、`BatchFunc` 和配套的浏览器生命周期需要[本地联调版本](docs/guide.md#use-a-local-checkout)或包含这些能力的后续成对标签。
+
 前端直接从 GitHub 安装已编译的 ESM 和 TypeScript 类型声明，无需运行依赖安装脚本。每次发布都会成对创建 Go 和 Web 标签。
 
 ### 1. 让发起请求的客户端声明能力
@@ -148,6 +150,8 @@ broker, err := ct.New(tools,
 
 ## 一轮调用多个工具
 
+需要逐条显示结果时，`run.BatchFunc(ctx, calls, finish)` 在调用方 goroutine 中按完成顺序串行调用 `finish(index, outcome)`，返回的切片仍按输入顺序排列。`Call.Context` 可以缩短单次调用的预算，`Outcome.ID` 可关联诊断事件。
+
 默认情况下，独立调用可以并行。给工具的 `Access` 声明 `ct.Reads("cursor")` 或 `ct.Writes("cursor")` 后，多个读可以同时执行，写入会等待同一资源上更早的读写完成。排队中的写操作不会被后来者插队。还可以根据参数里的稳定资源 ID 动态计算读写范围。
 
 ```go
@@ -192,6 +196,8 @@ broker, err := ct.New(tools, ct.WithOrderer(order))
 | `not_executed` | 没有发出执行许可，或客户端明确确认执行前已拒绝。 |
 | `failed` | 客户端明确报告失败，可能存在部分效果。 |
 | `unknown` | 操作可能已经发生，最终结果无法确认。 |
+
+用户请求停止时，`broker.Drain(ctx, scope, run.ID(), grace)` 立即禁止新领取。已领取的调用可在宽限期和原回执期限中较早的一刻前交回结果。客户端 `client.drain()` 中断协作执行并保留回执通道。等在途调用收齐再关闭运行。撤权、销毁或代次替换时用 `broker.Stop` 或 `run.Close()` 立即封闭旧绑定。
 
 默认领取窗口为 10 秒，领取后的回执窗口为 30 秒，运行最长有效 1 小时。调用上下文可以缩短等待。取消和替换会阻止后续领取，已经发出的许可无法强制撤回。客户端收到取消信号后通过 `AbortSignal` 协作停止。修改前仍需核对资源版本、当前身份和授权。
 

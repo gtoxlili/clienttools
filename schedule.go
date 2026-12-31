@@ -105,7 +105,7 @@ func (r *Run) updateQueue(ctx context.Context, releasing bool, edit func(*queue,
 			if err != nil {
 				return nil, err
 			}
-			if active.Run != r.id {
+			if active.Run != r.id || active.DrainUntil != 0 {
 				return nil, ErrGone
 			}
 		}
@@ -113,7 +113,7 @@ func (r *Run) updateQueue(ctx context.Context, releasing bool, edit func(*queue,
 		if err != nil {
 			return nil, err
 		}
-		if !releasing && r.queue.Scope == digest(r.scope) && s.Run != r.id {
+		if !releasing && r.queue.Scope == digest(r.scope) && (s.Run != r.id || s.DrainUntil != 0) {
 			return nil, ErrGone
 		}
 		var q queue

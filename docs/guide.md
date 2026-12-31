@@ -213,7 +213,11 @@ The model needs the effects and result semantics of the tools. Explain the four 
 
 ### Lifetimes and concurrency
 
-Use a run context independent of an individual HTTP connection if your stream supports resume. A disconnected subscription need not end the run. On stop or takeover, cancel that context and close the run. A different replica can call `broker.Stop(ctx, scope, runID)` with the ID from `run.ID()`. Stopping an old generation cannot close its successor. Monitor errors returned by Close and Stop.
+Use a run context independent of an individual HTTP connection if your stream supports resume. A disconnected subscription need not end the run. For a user stop, first call `broker.Drain(ctx, scope, run.ID(), 2*time.Second)` and check its error. Keep the context passed to `Open` alive while already claimed calls settle. Stop dispatching new work and record the final outcomes. `run.Active(ctx)` returns `ErrGone` for a draining, closed or superseded run. Check it before the next model step. A check is a snapshot. The coordinator independently enforces every claim.
+
+Forward `drain` signals just like `call` and `cancel`. A client that learns of the stop directly can call `client.drain()` as well. It aborts cooperative execution but keeps the report transport open. Call `run.Close()` and `client.close()` at the end.
+
+For immediate revocation or takeover, close the run or call `broker.Stop(ctx, scope, runID)` from any replica. Cancelling the context passed to `Open` initiates this hard stop. Stopping an old generation cannot close its successor. Check errors from all coordinator operations.
 
 Independent calls can overlap. Declare shared reads and exclusive writes on tools or use your runtime’s conflict handling. [Concurrent client tools](concurrency.md) covers ordered batches, cross-replica scheduling and optional semantic ordering. A local revision check protects against simultaneous manual edits. The [poster editor](../examples/studio/public/app.js) compares a revision before each mutation. It also makes commit available only while a preview exists.
 
