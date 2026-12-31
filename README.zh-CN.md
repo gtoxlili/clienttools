@@ -110,6 +110,42 @@ result, err := run.Call(ctx, "read_selection", nil)
 
 可以直接对照[服务端入口](examples/studio/main.go)、[模型循环](examples/studio/model.go)、[工具契约](examples/studio/agent.go)和[客户端实现](examples/studio/public/app.js)。本地引用方法见[接入指南](docs/guide.md#use-a-local-checkout)。
 
+## 一轮调用多个工具
+
+默认情况下，独立调用可以并行。给工具的 `Access` 声明 `ct.Reads("cursor")` 或 `ct.Writes("cursor")` 后，多个读可以同时执行，写入会等待同一资源上更早的读写完成。排队中的写操作不会被后来者插队。还可以根据参数里的稳定资源 ID 动态计算读写范围。
+
+```go
+out := run.Batch(ctx, []ct.Call{
+    {Name: "advance"},
+    {Name: "read_position"},
+    {Name: "read_zone"},
+})
+```
+
+假设前两项分别写、读同一游标，最后一项读设备时区。时区可以先返回，位置查询会等移动结束。每项结果仍与原始下标对应，包括失败和取消。需要前一个结果的具体值时，等拿到回执再构造下一次调用。
+
+- **并发范围**。默认在当前运行作用域内协调。`WithResourceScope` 可以让不同会话共同协调同一资源，同时保留各自的窗口归属。`WithMaxInFlight` 限制该范围内同时在途的调用数。
+- **后端能力**。内存在同一存储对象内协调。共享 Redis 时，不同服务实例间可以共同排队、互斥、领取并交接回执。自定义存储的保证取决于它的一致性范围。没有唤醒接口时，等待方会定时重读。
+- **语义依赖**。可选的 [System One 适配器](systemone/systemone.go) 支持 Jev 及其他实现同一判定协议的模型。它根据工具契约和参数判断交叠执行是否会改变观测或效果，只能增加先后约束。默认不请求外部判定服务。
+
+判定模型与主 Agent 模型独立配置。在 Go 服务端指定网关和模型即可。
+
+```go
+import "github.com/gtoxlili/clienttools/systemone"
+
+order, err := systemone.New(systemone.Config{
+    BaseURL: "https://openrouter.ai/api/v1",
+    Model:   os.Getenv("ORDER_MODEL"),
+    APIKey:  os.Getenv("ORDER_API_KEY"),
+})
+if err != nil { return err }
+broker, err := ct.New(tools, ct.WithOrderer(order))
+```
+
+`BaseURL` 包含版本和网关前缀，SDK 默认追加 `/decisions`。直连 TypeSafe 时使用 `BaseURL: "https://api.typesafe.ai/v1"` 和 `Path: "systemone"`。模型名按服务商提供的完整 ID 原样传递。启用后，工具名、描述和已校验参数会发送给指定的判定服务，可能产生费用。
+
+模型可能多判或漏判依赖，必须互斥的操作仍要声明读写范围。单个判断缺失或不确定时，只约束相关调用对。整个判定服务出错时，仅当前批次改为按序执行，并发出 `ordering_fallback` 事件。详见[并发调度和故障边界](docs/concurrency.md)。
+
 ## 执行结果与边界
 
 | 状态 | 可以确认的事实 |

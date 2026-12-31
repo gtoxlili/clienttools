@@ -27,6 +27,31 @@ The [captured run](../../docs/pressroom.png) tried two inks. The model chooses i
 
 Use `PORT` to change the loopback port. Set `OPENAI_BASE_URL` to a trusted compatible base URL including its version path. The server appends `/chat/completions`. The model receives the prompt and tool inputs and results, including layer names, ink values and revisions. Calls may be billable. The default mode never contacts a model.
 
+## Concurrency
+
+The initial selection read and server ink lookup can run together. The UI associates receipts with their original rows even when the server responds first. A model step dispatches its browser calls through `Run.Batch`. Reads share the editor, while previews and commits require exclusive access. The browser independently checks the revision.
+
+In model mode, set `CLIENTTOOLS_ORDER_MODEL` to opt into [semantic ordering](../../docs/concurrency.md#add-semantic-ordering-when-it-helps). Its endpoint and credentials are separate from those of the main agent.
+
+| Server variable | Meaning |
+| --- | --- |
+| `CLIENTTOOLS_ORDER_BASE_URL` | Required API root including its version prefix |
+| `CLIENTTOOLS_ORDER_MODEL` | Full ID of a System One compatible model with choice support |
+| `CLIENTTOOLS_ORDER_PATH` | Optional route relative to the root, defaults to `decisions` |
+| `CLIENTTOOLS_ORDER_API_KEY` | Optional bearer token for the ordering service |
+
+For example, with the two services' keys already set in the server environment, use
+
+```sh
+CLIENTTOOLS_MODEL=gpt-6-luna \
+CLIENTTOOLS_ORDER_BASE_URL=https://api.typesafe.ai/v1 \
+CLIENTTOOLS_ORDER_PATH=systemone \
+CLIENTTOOLS_ORDER_MODEL=jev-latest \
+go run ./examples/studio
+```
+
+Eligible multi-call steps send client tool names, descriptions and validated inputs to the configured ordering service. This may incur additional charges.
+
 ## Source map
 
 | File | Responsibility |

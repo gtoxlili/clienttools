@@ -42,7 +42,7 @@ type Notify func(context.Context, Signal) error
 // are included. Elapsed is local to the operation emitting the event.
 type Event struct {
 	Signal  Signal
-	Phase   string // "offered", "claimed", "received", or "finished"
+	Phase   string // "ordering_fallback", "queued", "offered", "claimed", "received", or "finished"
 	Name    string
 	Status  Status
 	Code    string
@@ -74,10 +74,28 @@ func WithAuthorize(f func(ctx context.Context, scope, name string) bool) Option 
 	return func(b *Broker) { b.authorize = f }
 }
 
+// WithMaxInFlight limits outstanding client calls per resource scope.
+// Zero (the default) leaves independent calls unrestricted.
+func WithMaxInFlight(n int) Option { return func(b *Broker) { b.limit = n } }
+
+// WithResourceScope groups independent runs for shared scheduling. The
+// function returns a trusted partition (for example tenant and document).
+// Without it scheduling uses the authenticated run scope.
+func WithResourceScope(group func(context.Context, string) string) Option {
+	return func(b *Broker) { b.group = group }
+}
+
+// WithOrderer adds ordering constraints to batches of validated calls.
+// It cannot remove declared resource conflicts or change arguments.
+func WithOrderer(order Orderer) Option { return func(b *Broker) { b.orderer = order } }
+
 // Broker is a concurrency-safe catalog and coordinator. Use the same catalog
 // and authorization policy across replicas.
 type Broker struct {
 	store              store.Store
+	limit              int
+	group              func(context.Context, string) string
+	orderer            Orderer
 	claim, report, ttl time.Duration
 	tools              map[string]*definition
 	order              []string
@@ -93,6 +111,9 @@ func New(tools []Tool, options ...Option) (*Broker, error) {
 	}
 	for _, o := range options {
 		o(b)
+	}
+	if b.limit < 0 {
+		return nil, errors.New("clienttools: negative concurrency limit")
 	}
 	if b.store == nil || b.claim < time.Millisecond || b.report < time.Millisecond || b.ttl < time.Millisecond {
 		return nil, errors.New("clienttools: invalid store or timeout")
@@ -116,6 +137,7 @@ type Run struct {
 	b                *Broker
 	ctx              context.Context
 	scope, id, owner string
+	queue            store.Key
 	notify           Notify
 	detach           func() bool
 	allowed          map[string]bool
@@ -174,6 +196,14 @@ func (b *Broker) Open(ctx context.Context, scope string, m Manifest, notify Noti
 		b: b, ctx: ctx, id: randomID(), scope: scope, owner: digest(m.Key),
 		notify: notify, allowed: make(map[string]bool), available: available,
 	}
+	group := scope
+	if b.group != nil {
+		group = b.group(ctx, scope)
+		if group == "" {
+			return nil, ErrInvalid
+		}
+	}
+	r.queue = store.Key{Scope: digest(group), Call: "admission"}
 	for _, name := range b.order {
 		r.allowed[name] = b.authorize == nil || b.authorize(ctx, scope, name)
 	}

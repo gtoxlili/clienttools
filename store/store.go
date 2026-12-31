@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// Key addresses one call within a server-defined scope. An empty Call
-// addresses the active run itself. Scope is an opaque digest.
+// Key addresses a record within a server-defined scope. An empty Call
+// addresses the active run. Nonempty values include invocation IDs and
+// the reserved "admission" record. Scope is an opaque digest.
 type Key struct {
 	Scope string
 	Call  string

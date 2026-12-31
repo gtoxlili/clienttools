@@ -22,6 +22,7 @@ import (
 	"time"
 
 	ct "github.com/gtoxlili/clienttools"
+	"github.com/gtoxlili/clienttools/systemone"
 )
 
 // Each stream holds a short, replayable log of demo events. The run owns
@@ -214,7 +215,20 @@ func main() {
 		log.Fatal(err)
 	}
 	host := l.Addr().String()
-	broker, err := ct.New(editorTools, ct.WithTimeouts(6*time.Second, 6*time.Second))
+	options := []ct.Option{ct.WithTimeouts(6*time.Second, 6*time.Second)}
+	if name := os.Getenv("CLIENTTOOLS_ORDER_MODEL"); name != "" && os.Getenv("CLIENTTOOLS_MODEL") != "" {
+		order, err := systemone.New(systemone.Config{
+			BaseURL: os.Getenv("CLIENTTOOLS_ORDER_BASE_URL"),
+			Model:   name,
+			APIKey:  os.Getenv("CLIENTTOOLS_ORDER_API_KEY"),
+			Path:    os.Getenv("CLIENTTOOLS_ORDER_PATH"),
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		options = append(options, ct.WithOrderer(order))
+	}
+	broker, err := ct.New(editorTools, options...)
 	if err != nil {
 		log.Fatal(err)
 	}

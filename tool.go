@@ -24,6 +24,9 @@ type Tool struct {
 	Description  string          `json:"description"`
 	Parameters   json.RawMessage `json:"parameters,omitempty"`
 	OutputSchema json.RawMessage `json:"-"`
+	// Access declares resource conflicts from validated arguments.
+	// Omit it for unrestricted calls. Use Reads or Writes for fixed keys.
+	Access func(json.RawMessage) (Access, error) `json:"-"`
 }
 
 type definition struct {

@@ -77,6 +77,14 @@ Non-success results have a code, optional message, and no value. A successful re
 - The tool catalog, stream publisher and coordinator are trusted. Treat client data and model inputs as untrusted. Schema checks cannot establish identity, data provenance or user consent.
 - The core supports parallel invocations with independent IDs. A fresh `Call` creates a fresh operation, even with identical arguments. Do not infer business idempotence from stream deduplication. Durable effects need application-level idempotency keys or reconciliation.
 
+## Admission before an offer
+
+[Scheduling](concurrency.md) is server-side and leaves the wire messages unchanged. The broker registers a batch’s constrained calls in input order. Separate calls compete in successful registration order. A reservation gates publication. The existing run check still gates every offer and claim.
+
+One record with `Key.Call == "admission"` lives at the resource scope. It contains call IDs, hashed resource keys, temporary ordering keys and coordinator deadlines. An active reservation covers at most the claim and report windows plus two seconds of delivery allowance. No offer or grant may extend beyond its reservation. A waiting producer renews its 30-second ticket while waiting. An abandoned ticket can block only until its lease or a bounded admission expires. A reporting deadline observed during cancellation shortens the hold on an outstanding grant. Each mutation prunes expired entries and promotes eligible calls atomically.
+
+The store must retain reservations until expiry and use a consistent clock across the run and resource scopes. All producers sharing a group must use the same scheduler policy. Queueing can delay an operation, but cannot transfer ownership to another binding. Receipt processing still belongs to the original run. The queue does not retain or restart a producer’s Go stack.
+
 ## Coordinator contract
 
 [Store](../store/store.go) has two methods. Read returns coordinator time, the current generation and an opaque call value from one consistent snapshot. Swap compares both values and checks the write deadline atomically. With an empty call ID it changes only the active generation. Otherwise it changes only that call. A failed comparison writes nothing. A lost connection may yield an indeterminate write. A custom implementation can optionally provide Watch for low latency. Without it the broker rechecks with bounded backoff.

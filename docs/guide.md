@@ -114,7 +114,7 @@ The model needs the effects and result semantics of the tools. Explain the four 
 
 Use a run context independent of an individual HTTP connection if your stream supports resume. A disconnected subscription need not end the run. On stop or takeover, cancel that context and close the run. A different replica can call `broker.Stop(ctx, scope, runID)` with the ID from `run.ID()`. Stopping an old generation cannot close its successor. Monitor errors returned by Close and Stop.
 
-Calls can overlap. For two actions on one resource, use your runtime's existing conflict handling, or serialize the calls in the host. A local revision check protects against simultaneous manual edits. The [poster editor](../examples/studio/public/app.js) compares a revision before each mutation. It also makes commit available only while a preview exists.
+Independent calls can overlap. Declare shared reads and exclusive writes on tools or use your runtime’s conflict handling. [Concurrent client tools](concurrency.md) covers ordered batches, cross-replica scheduling and optional semantic ordering. A local revision check protects against simultaneous manual edits. The [poster editor](../examples/studio/public/app.js) compares a revision before each mutation. It also makes commit available only while a preview exists.
 
 The client refreshes its inventory on each report. During idle time the server has a snapshot. A changed condition can lead to a refusal at execution time. Capabilities added while there are no calls become visible on the next report or new run. Additional privileges denied at open require a new run.
 
@@ -153,6 +153,6 @@ One subscription per store wakes local waiters, with a one-second recheck for mi
 
 ## Observability
 
-`ct.WithObserver(func(ctx context.Context, e ct.Event) { ... })` exposes offered, claimed, received and finished events. Correlate with `e.Signal.Run` and `e.Signal.ID` in traces. Use low-cardinality phase and status labels for metrics. Elapsed on finished covers the full call. Elapsed on claimed and received is measured on the receiver. Those events may arrive out of order across processes. Received describes client evidence. Finished includes server-side output validation.
+`ct.WithObserver(func(ctx context.Context, e ct.Event) { ... })` exposes offered, claimed, received and finished events. A waiting call also emits `queued`. A batch that falls back to serial ordering emits `ordering_fallback` on its first eligible call. Correlate with `e.Signal.Run` and `e.Signal.ID` in traces. Use low-cardinality phase and status labels for metrics. Elapsed on finished covers the full call. Elapsed on claimed and received is measured on the receiver. Those events may arrive out of order across processes. Received describes client evidence. Finished includes server-side output validation.
 
 The hook is synchronous and concurrent. Keep it fast. It receives no arguments, values, keys or tokens. Tool names and client-provided codes can be untrusted. Redact the HTTP bodies and any application logs separately. The demo deliberately displays synthetic tool payloads in its private event log.

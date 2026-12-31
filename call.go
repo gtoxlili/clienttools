@@ -6,7 +6,6 @@ package clienttools
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -15,40 +14,18 @@ import (
 
 // Call suspends the caller until a receipt or a terminal condition. Pass a
 // JSON-encodable object, json.RawMessage, or nil for {}. Independent calls
-// may overlap. Serialize conflicting effects in the host.
+// may overlap. Tool.Access and the optional concurrency limit govern admission.
 //
 // Always inspect Result, including on error. Errors are for local diagnostics
 // (cancellation, delivery and coordination); ordinary tool outcomes use Status.
-func (r *Run) Call(ctx context.Context, name string, input any) (result Result, err error) {
-	start := time.Now()
-	sig := Signal{Type: "call", Run: r.id, ID: randomID()}
-	defer func() {
-		r.b.event(ctx, start, Event{Signal: sig, Name: name, Phase: "finished", Status: result.Status, Code: result.Code})
-	}()
-	r.mu.RLock()
-	available := r.allowed[name] && r.available[name]
-	r.mu.RUnlock()
-	if !available {
-		return outcome(NotExecuted, "unavailable"), nil
-	}
-	if input == nil {
-		input = struct{}{}
-	}
-	raw, err := json.Marshal(input)
-	if err != nil || !validJSON(raw) || raw[0] != '{' || !accepts(r.b.tools[name].input, raw) {
-		return outcome(NotExecuted, "invalid_input"), err
-	}
+func (r *Run) Call(ctx context.Context, name string, input any) (Result, error) {
+	var out [1]Outcome
+	r.dispatch(ctx, []Call{{Name: name, Input: input}}, out[:])
+	return out[0].Result, out[0].Err
+}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	detach := context.AfterFunc(r.ctx, cancel)
-	defer detach()
-	if err := ctx.Err(); err != nil {
-		return outcome(NotExecuted, "cancelled"), err
-	}
-	if err := r.ctx.Err(); err != nil {
-		return outcome(NotExecuted, "cancelled"), err
-	}
+func (r *Run) offer(ctx context.Context, i *invocation, lease int64) (Result, error) {
+	sig, name, raw, start := i.sig, i.name, i.raw, i.start
 	k := store.Key{Scope: digest(r.scope), Call: sig.ID}
 	s, err := r.b.store.Read(ctx, k)
 	if err != nil {
@@ -64,6 +41,17 @@ func (r *Run) Call(ctx context.Context, name string, input any) (result Result, 
 		v.Limit = limit.UnixMilli()
 		if limit.Before(until) {
 			until = limit
+		}
+	}
+	if lease > 0 {
+		if s.Now.UnixMilli() >= lease {
+			return outcome(NotExecuted, "admission_expired"), errReservationLost
+		}
+		if v.Limit == 0 || lease < v.Limit {
+			v.Limit = lease
+		}
+		if expiry := time.UnixMilli(lease); expiry.Before(until) {
+			until = expiry
 		}
 	}
 	v.Deadline = until.UnixMilli()
@@ -84,7 +72,7 @@ func (r *Run) Call(ctx context.Context, name string, input any) (result Result, 
 	sendCtx, stop := context.WithTimeout(ctx, until.Sub(s.Now))
 	sendErr := r.notify(sendCtx, sig)
 	stop()
-	return r.await(ctx, k, changed, sendErr)
+	return r.await(ctx, k, changed, sendErr, i)
 }
 
 func (r *Run) abort(ctx context.Context, id string) {
@@ -128,10 +116,13 @@ func (v record) unresolved(code string) Result {
 // An interrupted send might already have delivered the signal. Resolve it
 // by withdrawing the offer with the same CAS as a competing claim. Losing
 // the race requires reading the new evidence, never guessing from the timer.
-func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, cause error) (result Result, err error) {
-	confirmed := false
+func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, cause error, i *invocation) (result Result, err error) {
+	confirmed, expired := false, false
 	defer func() {
 		if !confirmed && result.Status == Unknown {
+			if expired {
+				i.holdUntil = 0
+			}
 			r.abort(ctx, k.Call)
 		}
 	}()
@@ -169,7 +160,11 @@ func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, c
 		if err != nil {
 			return outcome(Unknown, "store_error"), err
 		}
+		if v.Token != "" && i.holdUntil > 0 {
+			i.holdUntil = min(i.holdUntil, v.Deadline)
+		}
 		if v.Result != nil {
+			i.holdUntil = 0
 			confirmed = true
 			return r.received(v), cause
 		}
@@ -178,6 +173,7 @@ func (r *Run) await(ctx context.Context, k store.Key, changed <-chan struct{}, c
 		}
 		left := time.UnixMilli(v.Deadline).Sub(s.Now)
 		if left <= 0 {
+			expired = true
 			if v.Token == "" {
 				return outcome(NotExecuted, "claim_timeout"), cause
 			}

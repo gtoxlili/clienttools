@@ -158,12 +158,14 @@ function request(data) {
   const label = element("summary");
   label.append(icon(data.where),element("b",data.name),element("span","…","reading"));
   row.append(label,element("pre",JSON.stringify(data.args,null,2)));
+  current.rows.set(data.id, row);
   $("#calls").append(row);
   scroll();
 }
-function receipt({ result, ms }) {
-  const row = $("#calls").lastElementChild;
+function receipt({ id, result, ms }) {
+  const row = current.rows.get(id);
   if (!row) return;
+  current.rows.delete(id);
   const value = result.value;
   const summary = row.querySelector("summary");
   const right = row.querySelector(".reading");
@@ -207,7 +209,7 @@ function finish(job,text,failed=false) {
 }
 
 async function start() {
-  const job = { client: bind(), last: 0 };
+  const job = { client: bind(), last: 0, rows: new Map() };
   current = job;
   $("#empty").hidden = $("#answer").hidden = true;
   $("#calls").replaceChildren();

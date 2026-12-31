@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	ct "github.com/gtoxlili/clienttools"
 )
 
 // This example speaks the Chat Completions tool-calling format. Neither
@@ -81,11 +83,16 @@ func (m *model) complete(ctx context.Context, a *agent, goal string) (string, er
 		// Preserve the provider's exact assistant message, including any
 		// continuation fields. A model call ID never authorizes a grant.
 		messages = append(messages, raw)
-		for _, call := range reply.Calls {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			result := a.invoke(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
+		calls := make([]ct.Call, len(reply.Calls))
+		for i, call := range reply.Calls {
+			calls[i] = ct.Call{Name: call.Function.Name, Input: json.RawMessage(call.Function.Arguments)}
+		}
+		results := a.batch(ctx, calls)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		for i, call := range reply.Calls {
+			result := results[i]
 			content, _ := json.Marshal(result)
 			messages = append(messages, map[string]string{"role": "tool", "tool_call_id": call.ID, "content": string(content)})
 		}

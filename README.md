@@ -105,6 +105,12 @@ result, err := run.Call(ctx, "read_selection", nil)
 
 Return the serialized `result` to the model with its original tool-call ID. The Go error is for host diagnostics. A result can still carry evidence when `err != nil`.
 
+## When the model calls several tools
+
+Declare shared reads with `ct.Reads("cursor")` and exclusive writes with `ct.Writes("cursor")` on `Tool.Access`. A cursor move and a device query can overlap. A subsequent read of that cursor waits for the move. Each reply keeps its original position in `run.Batch(ctx, calls)`.
+
+The same rules apply across replicas with a shared Redis store. For dependencies hidden in tool semantics, the optional [System One adapter](systemone/systemone.go) can add ordering constraints. Choose the service URL and model independently of the main agent. [See scheduling examples and guarantees](docs/concurrency.md).
+
 ## What happens if the tab disappears?
 
 A tool call can time out before the browser takes it, or after the browser has already changed the design. Those outcomes call for different decisions.

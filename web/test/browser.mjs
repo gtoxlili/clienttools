@@ -78,6 +78,8 @@ test("same-session second tab cannot claim; reporting can retry without repainti
   assert.equal(reports[0], reports[1]);
   assert.deepEqual(await page.locator("summary b").allTextContents(),
     ["read_selection", "list_inks", "preview_ink", "preview_ink", "commit_ink"]);
+  assert.deepEqual(await page.locator("summary .reading").allTextContents(),
+    ["Planet", "9 inks", "2.71:1", "4.63:1", "Saved"]);
   assert.equal(await page.innerText("#hex"), "#CF331C");
   await page.click("#undo");
   assert.equal(await page.innerText("#hex"), "#5834D5");

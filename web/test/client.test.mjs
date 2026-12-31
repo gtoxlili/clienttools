@@ -111,3 +111,23 @@ test("a stale HTTP claim does not produce a receipt", async () => {
   assert.equal(await c.handle(event), false);
   assert.equal(requests, 1);
 });
+
+test("independent calls to one tool can complete in reverse order", async () => {
+  const first = Promise.withResolvers();
+  const reports = [];
+  const second = { ...event, id: "d".repeat(32) };
+  const c = createClient({
+    read: async (_, { id }) => {
+      if (id === event.id) await first.promise;
+      return id;
+    },
+  }, { transport: { ...transport, async report({ id, result, inventory }) {
+    reports.push([id, result.value, inventory.revision]);
+    return true;
+  } } });
+  const a = c.handle(event);
+  assert.equal(await c.handle(second), true);
+  first.resolve();
+  assert.equal(await a, true);
+  assert.deepEqual(reports, [[second.id, second.id, 1], [event.id, event.id, 2]]);
+});

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	ct "github.com/gtoxlili/clienttools"
@@ -41,39 +42,63 @@ const readingSchema = `{
 }`
 
 var editorTools = []ct.Tool{
-	{Name: "read_selection", Description: "Read the selected poster layer, its ink and paper, current revision and measured contrast against the paper.", OutputSchema: json.RawMessage(readingSchema)},
-	{Name: "preview_ink", Description: "Temporarily recolor the selected layer with a six-digit hex ink at the given revision. Returns the new revision and measured contrast. The preview is unsaved. It enables commit_ink at the returned revision. Another preview replaces this one.",
+	{Name: "read_selection", Access: ct.Reads("editor"), Description: "Read the selected poster layer, its ink and paper, current revision and measured contrast against the paper.", OutputSchema: json.RawMessage(readingSchema)},
+	{Name: "preview_ink", Access: ct.Writes("editor"), Description: "Temporarily recolor the selected layer with a six-digit hex ink at the given revision. Returns the new revision and measured contrast. The preview is unsaved. It enables commit_ink at the returned revision. Another preview replaces this one.",
 		Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"revision":{"type":"integer","minimum":0},"ink":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"}},"required":["revision","ink"]}`), OutputSchema: json.RawMessage(readingSchema)},
-	{Name: "commit_ink", Description: "Save the active preview at this revision in the browser's undo history. Returns the committed layer and contrast.",
+	{Name: "commit_ink", Access: ct.Writes("editor"), Description: "Save the active preview at this revision in the browser's undo history. Returns the committed layer and contrast.",
 		Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"revision":{"type":"integer","minimum":0}},"required":["revision"]}`), OutputSchema: json.RawMessage(readingSchema)},
 }
 
 var stock = ct.Tool{Name: "list_inks", Description: "Read the server's stock inks by color family, with names and hex values.", Parameters: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)}
 
 type agent struct {
-	run    *ct.Run
-	stream *stream
+	run      *ct.Run
+	stream   *stream
+	sequence int
 }
 
-func (a *agent) invoke(ctx context.Context, name string, args json.RawMessage) ct.Result {
-	start := time.Now()
-	where := "browser"
-	if name == stock.Name {
-		where = "server"
+// Each step returns an outcome per model call, in input order. Local trace
+// IDs pair rows across concurrent completions and stay unique across steps.
+func (a *agent) batch(ctx context.Context, calls []ct.Call) []ct.Result {
+	base := a.sequence
+	a.sequence += len(calls)
+	results := make([]ct.Result, len(calls))
+	var browser []ct.Call
+	var indexes, server []int
+	for i, call := range calls {
+		args, err := json.Marshal(call.Input)
+		if err != nil {
+			results[i] = ct.Result{Status: ct.NotExecuted, Code: "invalid_input"}
+			continue
+		}
+		where := "browser"
+		if call.Name == stock.Name {
+			where = "server"
+			server = append(server, i)
+		} else {
+			browser = append(browser, call)
+			indexes = append(indexes, i)
+		}
+		a.stream.emit("request", map[string]any{"id": base + i, "name": call.Name, "where": where, "args": json.RawMessage(args)})
 	}
-	if !json.Valid(args) {
-		return ct.Result{Status: ct.NotExecuted, Code: "invalid_input"}
+	emit := func(i int, res ct.Result, elapsed time.Duration) {
+		results[i] = res
+		a.stream.emit("receipt", map[string]any{"id": base + i, "result": res, "ms": elapsed.Milliseconds()})
 	}
-	a.stream.emit("request", map[string]any{"name": name, "where": where, "args": args})
-	var result ct.Result
-	if name == stock.Name {
-		value, _ := json.Marshal(inks)
-		result = ct.Result{Status: ct.OK, Value: value}
-	} else {
-		result, _ = a.run.Call(ctx, name, args)
+	// The ink library is read-only and independent of the client's state.
+	var wg sync.WaitGroup
+	for _, i := range server {
+		wg.Go(func() {
+			start := time.Now()
+			value, _ := json.Marshal(inks)
+			emit(i, ct.Result{Status: ct.OK, Value: value}, time.Since(start))
+		})
 	}
-	a.stream.emit("receipt", map[string]any{"result": result, "ms": time.Since(start).Milliseconds()})
-	return result
+	for i, out := range a.run.Batch(ctx, browser) {
+		emit(indexes[i], out.Result, out.Elapsed)
+	}
+	wg.Wait()
+	return results
 }
 
 type reading struct {
@@ -86,34 +111,37 @@ type reading struct {
 // proof is the keyless, deterministic version of the task. Each next
 // operation depends on the receipt, including version and measured contrast.
 func (a *agent) proof(ctx context.Context, family string) (string, error) {
-	var current reading
-	call := func(name string, args any, out any) error {
-		data, _ := json.Marshal(args)
-		result := a.invoke(ctx, name, data)
+	decode := func(name string, result ct.Result, out any) error {
 		if result.Status != ct.OK {
 			return fmt.Errorf("%s · %s (%s)", name, result.Status, result.Code)
 		}
 		return json.Unmarshal(result.Value, out)
 	}
-	if err := call("read_selection", struct{}{}, &current); err != nil {
+	var current reading
+	var library map[string][]ink
+	initial := a.batch(ctx, []ct.Call{{Name: "read_selection", Input: struct{}{}}, {Name: stock.Name, Input: struct{}{}}})
+	if err := decode("read_selection", initial[0], &current); err != nil {
 		return "", err
 	}
-	var library map[string][]ink
-	if err := call("list_inks", struct{}{}, &library); err != nil {
+	if err := decode(stock.Name, initial[1], &library); err != nil {
 		return "", err
+	}
+	call := func(name string, args any) error {
+		res := a.batch(ctx, []ct.Call{{Name: name, Input: args}})
+		return decode(name, res[0], &current)
 	}
 	before := current.Ink
 	for _, choice := range library[family] {
 		if choice.Hex == before {
 			continue
 		}
-		if err := call("preview_ink", map[string]any{"revision": current.Revision, "ink": choice.Hex}, &current); err != nil {
+		if err := call("preview_ink", map[string]any{"revision": current.Revision, "ink": choice.Hex}); err != nil {
 			return "", err
 		}
 		if current.Contrast < 4.5 {
 			continue
 		}
-		if err := call("commit_ink", map[string]any{"revision": current.Revision}, &current); err != nil {
+		if err := call("commit_ink", map[string]any{"revision": current.Revision}); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("%s is now %s. The editor measured %.2f:1 against the paper.", current.Layer, choice.Name, current.Contrast), nil
