@@ -6,8 +6,7 @@ Use Go 1.26 or newer and Node.js 22 or newer. From the repository root, run
 
 ```sh
 go mod tidy -diff
-go vet ./...
-go test -race ./...
+go test -race -vet=all ./...
 npm --prefix web ci
 npm --prefix web test
 ```
@@ -20,7 +19,7 @@ The Go suite skips Redis unless `CLIENTTOOLS_REDIS` is set. To run both backends
   id=$(docker run -d --rm -p 127.0.0.1::6379 redis:8-alpine redis-server --save "" --appendonly no)
   trap 'docker stop "$id" >/dev/null' EXIT
   export CLIENTTOOLS_REDIS=$(docker port "$id" 6379)
-  go test -race -count=1 ./...
+  go test -race -vet=all -count=1 ./...
 )
 ```
 
@@ -30,6 +29,11 @@ The browser suite builds a temporary example binary and starts isolated headless
 cd web
 npx playwright install chromium --only-shell
 npm run browser
+```
+
+Before publishing the SDK, compare the license copies and review the package contents from `web/`.
+
+```sh
 cmp ../LICENSE LICENSE
 npm pack --dry-run
 ```

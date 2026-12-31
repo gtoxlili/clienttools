@@ -1,6 +1,15 @@
 name: Test
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**/*.md', 'docs/**']
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -24,23 +33,20 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Check Go
+        run: |
+          test -z "$(gofmt -l .)"
+          go mod tidy -diff
+          go test -race -vet=all ./...
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Check Go
-        run: |
-          test -z "$(gofmt -l .)"
-          go mod tidy -diff
-          go vet ./...
-          go test -race ./...
       - name: Check browser SDK
         working-directory: web
         run: |
-          npm ci
+          npm ci --no-audit
           npm test
-          npx playwright install --with-deps chromium --only-shell
-          npm run browser
-          cmp ../LICENSE LICENSE
-          npm pack --dry-run
+          npx playwright install chromium --only-shell
+          node test/browser.mjs
