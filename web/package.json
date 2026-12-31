@@ -1,6 +1,7 @@
 {
   "name": "@gtoxlili/clienttools",
   "version": "0.1.0",
+  "private": true,
   "description": "Run server agent tools in the client that started the turn.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {

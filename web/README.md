@@ -2,6 +2,12 @@
 
 Give a server-side agent access to functions in the client that started its run. Dependency-free ESM with TypeScript declarations. The [Go library and runnable editor](https://github.com/gtoxlili/clienttools) provide the other half.
 
+Install a compiled [web tag](https://github.com/gtoxlili/clienttools/tags) directly from GitHub. Choose the version matching your Go module.
+
+```sh
+pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
+```
+
 ```ts
 import { createClient, notExecuted } from "@gtoxlili/clienttools"
 

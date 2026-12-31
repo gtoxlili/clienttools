@@ -4,9 +4,26 @@
 
 A broker is shared by the server. A run belongs to one invocation of your agent loop. A web client belongs to the document and run that own the local functions. Your application already has the remaining pieces — identity, a way to send an event, and a tool dispatcher.
 
+## Install a release
+
+```sh
+go get github.com/gtoxlili/clienttools@v0.1.0
+pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
+```
+
+Use the same version on both sides. The Go tag points to the tested source. The corresponding web tag contains the ready-to-import package at the repository root. You can also pin it directly in your app's `package.json`.
+
+```json
+{
+  "dependencies": {
+    "@gtoxlili/clienttools": "github:gtoxlili/clienttools#web-v0.1.0"
+  }
+}
+```
+
 ## Use a local checkout
 
-The [demo](../examples/studio) builds directly from the checkout. To try the Go package in another module before a release, run the following there, substituting the absolute path to your checkout.
+The [demo](../examples/studio) builds directly from the checkout. To try a local change in another Go module, run the following there, substituting the absolute path to your checkout.
 
 ```sh
 go mod edit -replace github.com/gtoxlili/clienttools=/path/to/clienttools

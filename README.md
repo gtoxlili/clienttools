@@ -55,7 +55,14 @@ To use a compatible Chat Completions endpoint, set `OPENAI_BASE_URL` and choose 
 
 ## Connect a tool
 
-Keep your runtime, tool registry, authentication and event stream. The examples below use your application's `canvas`, `startRun` and `stream`. See [package setup](docs/guide.md#use-a-local-checkout) for local Go and TypeScript installation.
+Pick a matching pair of [Git tags](https://github.com/gtoxlili/clienttools/tags). Run the first command in your Go module and the second in your web app.
+
+```sh
+go get github.com/gtoxlili/clienttools@v0.1.0
+pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
+```
+
+The web tag ships compiled ESM and TypeScript declarations directly from GitHub. Keep your runtime, tool registry, authentication and event stream. The examples below use your application's `canvas`, `startRun` and `stream`. See [local setup](docs/guide.md#use-a-local-checkout) for development.
 
 ### 1. Expose an existing function
 

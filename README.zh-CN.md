@@ -53,6 +53,15 @@ CLIENTTOOLS_MODEL=gpt-6-luna go run ./examples/studio
 
 ## 接入自己的应用
 
+从 [Git 标签](https://github.com/gtoxlili/clienttools/tags)选择同一版本。第一条命令在 Go 模块中运行，第二条在前端项目中运行。
+
+```sh
+go get github.com/gtoxlili/clienttools@v0.1.0
+pnpm add 'github:gtoxlili/clienttools#web-v0.1.0'
+```
+
+前端直接从 GitHub 安装已编译的 ESM 和 TypeScript 类型声明，无需运行依赖安装脚本。每次发布都会成对创建 Go 和 Web 标签。
+
 ### 1. 让发起请求的客户端声明能力
 
 ```ts
